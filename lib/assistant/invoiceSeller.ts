@@ -1,5 +1,11 @@
 import { nameKey } from '@/lib/assistant/nameFold';
-import { invoiceHeaderSellerName } from '@/lib/assistant/invoiceLines';
+import { invoiceHeaderSellerName, sellerFromOrderPhrase, unwrapSellerPhrase } from '@/lib/assistant/invoiceLines';
+import {
+  isBareContactLabel,
+  isContactOrPhoneLine,
+  splitInvoiceLayout,
+  stripContactDecorators,
+} from '@/lib/assistant/invoiceLayout';
 import {
   matchSellers,
   resolveSellerAndCity,
@@ -16,20 +22,23 @@ function stripPhones(line: string): string {
 }
 
 function cleanName(raw: string): string {
-  return stripPhones(raw)
-    .replace(/^(продавец|сатушы)\s*[:\-–]?\s*/i, '')
-    .replace(/[«»"']/g, '')
-    .replace(/[,:;]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return unwrapSellerPhrase(
+    stripPhones(raw)
+      .replace(/^(продавец|сатушы)\s*[:\-–]?\s*/i, '')
+      .replace(/[«»"']/g, '')
+      .replace(/[,:;]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 function usableName(raw: string): string | null {
-  const text = cleanName(raw);
-  if (!text) return null;
+  if (isContactOrPhoneLine(raw) && isBareContactLabel(stripContactDecorators(raw))) return null;
+  const text = stripContactDecorators(cleanName(raw));
+  if (!text || isBareContactLabel(text)) return null;
   if (PAYMENT_OR_META.test(text.replace(/[.!?]/g, ''))) return null;
   if (/(төлен|толен|оплач|налич|kaspi|каспи|долг|қарыз|предзаказ)/i.test(text)) return null;
-  if (/\d/.test(text)) return null;
+  if (/^\d+$/.test(text.replace(/\s/g, ''))) return null;
   if (text.split(' ').length > 4) return null;
   if (!/[а-яёәғқңөұүһіa-z]{2,}/i.test(text)) return null;
   return text.slice(0, 80);
@@ -44,6 +53,7 @@ export function invoiceSellerNameQueries(text: string, parsedSellerName: string)
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string) => {
+    if (isContactOrPhoneLine(raw) && isBareContactLabel(stripContactDecorators(raw))) return;
     const name = usableName(raw);
     if (!name) return;
     const key = nameKey(name);
@@ -52,6 +62,8 @@ export function invoiceSellerNameQueries(text: string, parsedSellerName: string)
     out.push(name);
   };
   add(parsedSellerName);
+  add(sellerFromOrderPhrase(text) || '');
+  add(splitInvoiceLayout(text).sellerLine || '');
   add(invoiceHeaderSellerName(text) || '');
   const sellerLine = String(text || '').match(/(?:продавец|сатушы)\s*[:\-–]\s*([^\n]+)/i);
   if (sellerLine) add(sellerLine[1]);

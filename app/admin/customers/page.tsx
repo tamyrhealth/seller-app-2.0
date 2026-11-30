@@ -6,7 +6,9 @@ import NavAdmin from '@/components/NavAdmin';
 import TableScroll from '@/components/TableScroll';
 import {
   buildAdminCustomers,
+  customerSearchActive,
   filterCustomerRows,
+  reportFromCustomerSubset,
   sortCustomerRows,
   type CustomerInactiveFilter,
   type CustomerProfile,
@@ -117,6 +119,9 @@ export default function AdminCustomersPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const paintedScopeRef = useRef<string | null>(null);
   const [openPhone, setOpenPhone] = useState<string | null>(null);
+  const [pageTab, setPageTab] = useState<'analytics' | 'directory'>('analytics');
+  const [dirPage, setDirPage] = useState(0);
+  const DIR_PAGE = 20;
   const years = useMemo(() => {
     const y = Number(today.slice(0, 4));
     return [y - 2, y - 1, y];
@@ -205,16 +210,28 @@ export default function AdminCustomersPage() {
     });
   }, [orders, spec, cityId, cityNames, complete, total]);
 
-  const tableRows = useMemo(() => {
+  const filteredCustomers = useMemo(() => {
     if (!built) return [];
-    return sortCustomerRows(
-      filterCustomerRows(built.customers, { nameQuery, phoneQuery, inactive }),
-      sort
-    );
-  }, [built, nameQuery, phoneQuery, inactive, sort]);
+    return filterCustomerRows(built.customers, { nameQuery, phoneQuery, inactive });
+  }, [built, nameQuery, phoneQuery, inactive]);
+
+  const tableRows = useMemo(() => sortCustomerRows(filteredCustomers, sort), [filteredCustomers, sort]);
+
+  const searchOn = customerSearchActive({ nameQuery, phoneQuery, inactive });
+
+  const view = useMemo(() => {
+    if (!built) return null;
+    if (!searchOn) return built;
+    return reportFromCustomerSubset(built, filteredCustomers);
+  }, [built, searchOn, filteredCustomers]);
+
+
+  const dirPageCount = Math.max(1, Math.ceil(tableRows.length / DIR_PAGE));
+  const dirSafe = Math.min(dirPage, dirPageCount - 1);
+  const pagedRows = tableRows.slice(dirSafe * DIR_PAGE, dirSafe * DIR_PAGE + DIR_PAGE);
 
   const detail: CustomerProfile | null = built?.customers.find((c) => c.phone === openPhone) || null;
-  const kpiOk = Boolean(built?.complete);
+  const kpiOk = Boolean(view?.complete);
 
   return (
     <Protected role="admin">
@@ -298,7 +315,10 @@ export default function AdminCustomersPage() {
               <select
                 className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
                 value={cityId}
-                onChange={(e) => setCityId(e.target.value === 'all' ? 'all' : e.target.value)}
+                onChange={(e) => {
+                  setCityId(e.target.value === 'all' ? 'all' : e.target.value);
+                  setDirPage(0);
+                }}
               >
                 <option value="all">{t('admin.allCities')}</option>
                 {cities.map((c) => (
@@ -313,7 +333,12 @@ export default function AdminCustomersPage() {
               <input
                 className="ml-2 rounded-lg border border-slate-200 px-2 py-1.5"
                 value={nameQuery}
-                onChange={(e) => setNameQuery(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setNameQuery(v);
+                  setDirPage(0);
+                  if (v.trim()) setPageTab('directory');
+                }}
               />
             </label>
             <label className="text-sm text-slate-600">
@@ -321,7 +346,12 @@ export default function AdminCustomersPage() {
               <input
                 className="ml-2 rounded-lg border border-slate-200 px-2 py-1.5"
                 value={phoneQuery}
-                onChange={(e) => setPhoneQuery(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setPhoneQuery(v);
+                  setDirPage(0);
+                  if (v.trim()) setPageTab('directory');
+                }}
                 inputMode="tel"
               />
             </label>
@@ -330,7 +360,10 @@ export default function AdminCustomersPage() {
               <select
                 className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
                 value={inactive}
-                onChange={(e) => setInactive(e.target.value as CustomerInactiveFilter)}
+                onChange={(e) => {
+                  setInactive(e.target.value as CustomerInactiveFilter);
+                  setDirPage(0);
+                }}
               >
                 <option value="all">{t('common.all')}</option>
                 <option value="30">{t('customers.inactive30')}</option>
@@ -338,6 +371,31 @@ export default function AdminCustomersPage() {
                 <option value="90">{t('customers.inactive90')}</option>
               </select>
             </label>
+          </div>
+
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('customers.title')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageTab === 'analytics'}
+              className={`min-h-11 rounded-lg px-4 py-2 text-sm ${
+                pageTab === 'analytics' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 border border-slate-200'
+              }`}
+              onClick={() => setPageTab('analytics')}
+            >
+              {t('customers.tabAnalytics')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageTab === 'directory'}
+              className={`min-h-11 rounded-lg px-4 py-2 text-sm ${
+                pageTab === 'directory' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 border border-slate-200'
+              }`}
+              onClick={() => setPageTab('directory')}
+            >
+              {t('customers.tabDirectory')}
+            </button>
           </div>
 
           {loading ? (
@@ -350,67 +408,74 @@ export default function AdminCustomersPage() {
             <div className="rounded-2xl border border-red-200 bg-white p-4 text-sm text-red-700 shadow-sm">
               {t('admin.dateRangeInvalid')}
             </div>
-          ) : built ? (
+          ) : view ? (
             <div className="space-y-4">
-              {!built.complete ? (
+              {!view.complete ? (
                 <p className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                   {t('customers.truncated')} {loaded}
                   {total != null ? ` / ${total}` : ''}. {t('customers.truncatedHint')}
                 </p>
               ) : null}
+
+              {pageTab === 'analytics' ? (
+              <>
               <p className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 shadow-sm">
-                {t('customers.identifiedShare')}: {built.identifiedOrders} {t('customers.withPhone')} ·{' '}
-                {built.unidentifiedOrders} {t('customers.withoutPhone')} · {t('customers.coverage')}:{' '}
-                {built.coveragePct == null ? '—' : `${built.coveragePct.toFixed(1)}%`}. {t('customers.notAllBuyers')}{' '}
-                {t('customers.inactive')}: {formatCustomerKpi(built.inactive30, kpiOk)} /{' '}
-                {formatCustomerKpi(built.inactive60, kpiOk)} / {formatCustomerKpi(built.inactive90, kpiOk)}.
+                {t('customers.identifiedShare')}: {view.identifiedOrders} {t('customers.withPhone')} ·{' '}
+                {searchOn ? null : (
+                  <>
+                    {view.unidentifiedOrders} {t('customers.withoutPhone')} · {t('customers.coverage')}:{' '}
+                    {view.coveragePct == null ? '—' : `${view.coveragePct.toFixed(1)}%`}. {t('customers.notAllBuyers')}{' '}
+                  </>
+                )}
+                {t('customers.inactive')}: {formatCustomerKpi(view.inactive30, kpiOk)} /{' '}
+                {formatCustomerKpi(view.inactive60, kpiOk)} / {formatCustomerKpi(view.inactive90, kpiOk)}.
               </p>
 
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
                 <KpiCard
                   label={t('customers.unique')}
-                  value={formatCustomerKpi(built.uniqueCustomers, kpiOk)}
+                  value={formatCustomerKpi(view.uniqueCustomers, kpiOk)}
                   hint={t('customers.identifiedOnly')}
                   tone="blue"
                 />
                 <KpiCard
                   label={t('customers.new')}
-                  value={formatCustomerKpi(built.newCustomers, kpiOk)}
+                  value={formatCustomerKpi(view.newCustomers, kpiOk)}
                   hint={t('customers.newHint')}
                   tone="green"
                 />
                 <KpiCard
                   label={t('customers.repeat')}
-                  value={formatCustomerKpi(built.repeatCustomers, kpiOk)}
+                  value={formatCustomerKpi(view.repeatCustomers, kpiOk)}
                   hint={t('customers.repeatHint')}
                   tone="indigo"
                 />
                 <KpiCard
                   label={t('customers.revenue')}
-                  value={formatCustomerKpi(built.periodIdentifiedRevenue, kpiOk, ' ₸')}
+                  value={formatCustomerKpi(view.periodIdentifiedRevenue, kpiOk, ' ₸')}
                   hint={t('customers.revenueHint')}
                   tone="amber"
                 />
                 <KpiCard
                   label={t('customers.avgCheck')}
-                  value={formatCustomerKpi(built.averageCheck, kpiOk, ' ₸')}
+                  value={formatCustomerKpi(view.averageCheck, kpiOk, ' ₸')}
                   tone="rose"
                 />
                 <KpiCard
                   label={t('customers.unpaidDebt')}
-                  value={formatCustomerKpi(built.unpaidDebtAmount, kpiOk, ' ₸')}
-                  hint={`${formatCustomerKpi(built.unpaidDebtOrders, kpiOk)} ${t('customers.orders')}`}
+                  value={formatCustomerKpi(view.unpaidDebtAmount, kpiOk, ' ₸')}
+                  hint={`${formatCustomerKpi(view.unpaidDebtOrders, kpiOk)} ${t('customers.orders')}. ${t('customers.unpaidDebtHint')}`}
                   tone="slate"
                 />
               </div>
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <Section title={t('customers.topRevenue')}>
-                  {built.topByRevenue.length === 0 ? (
+                  {view.topByRevenue.length === 0 ? (
                     <p className="text-sm text-slate-500">{t('customers.empty')}</p>
                   ) : (
                     <ul className="space-y-2 text-sm">
-                      {built.topByRevenue.map((row) => (
+                      {view.topByRevenue.map((row) => (
                         <li key={row.phone} className="flex items-center justify-between gap-3">
                           <span>
                             <span className="font-medium">{row.displayName}</span>
@@ -423,11 +488,11 @@ export default function AdminCustomersPage() {
                   )}
                 </Section>
                 <Section title={t('customers.topOrders')}>
-                  {built.topByOrders.length === 0 ? (
+                  {view.topByOrders.length === 0 ? (
                     <p className="text-sm text-slate-500">{t('customers.empty')}</p>
                   ) : (
                     <ul className="space-y-2 text-sm">
-                      {built.topByOrders.map((row) => (
+                      {view.topByOrders.map((row) => (
                         <li key={row.phone} className="flex items-center justify-between gap-3">
                           <span>
                             <span className="font-medium">{row.displayName}</span>
@@ -442,7 +507,7 @@ export default function AdminCustomersPage() {
               </div>
 
               <Section title={t('customers.byCity')}>
-                {built.byCity.length === 0 ? (
+                {view.byCity.length === 0 ? (
                   <p className="text-sm text-slate-500">{t('customers.empty')}</p>
                 ) : (
                   <TableScroll minWidth="48rem" stickyFirst>
@@ -456,7 +521,7 @@ export default function AdminCustomersPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {built.byCity.map((row) => (
+                        {view.byCity.map((row) => (
                           <tr key={row.cityId}>
                             <td className="px-3 py-2">{row.cityName}</td>
                             <td className="px-3 py-2 text-right tabular-nums">{row.customers}</td>
@@ -471,27 +536,37 @@ export default function AdminCustomersPage() {
                   </TableScroll>
                 )}
               </Section>
-
-              <Section title={t('customers.table')} hint={t('customers.tableHint')}>
+              </>
+              ) : (
+              <Section title={t('customers.table')} hint={t('customers.periodVsLifetimeHint')}>
                 <div className="mb-3 flex flex-wrap gap-2 text-sm">
                   <button
                     type="button"
                     className={`rounded-lg px-3 py-1 ${sort === 'revenue' ? 'bg-slate-900 text-white' : 'bg-slate-100'}`}
-                    onClick={() => setSort('revenue')}
+                    onClick={() => {
+                      setSort('revenue');
+                      setDirPage(0);
+                    }}
                   >
                     {t('customers.sortRevenue')}
                   </button>
                   <button
                     type="button"
                     className={`rounded-lg px-3 py-1 ${sort === 'orders' ? 'bg-slate-900 text-white' : 'bg-slate-100'}`}
-                    onClick={() => setSort('orders')}
+                    onClick={() => {
+                      setSort('orders');
+                      setDirPage(0);
+                    }}
                   >
                     {t('customers.sortOrders')}
                   </button>
                   <button
                     type="button"
                     className={`rounded-lg px-3 py-1 ${sort === 'last' ? 'bg-slate-900 text-white' : 'bg-slate-100'}`}
-                    onClick={() => setSort('last')}
+                    onClick={() => {
+                      setSort('last');
+                      setDirPage(0);
+                    }}
                   >
                     {t('customers.sortLast')}
                   </button>
@@ -505,15 +580,15 @@ export default function AdminCustomersPage() {
                         <tr>
                           <th className="min-w-[9rem] whitespace-nowrap px-3 py-2 font-medium">{t('common.client')}</th>
                           <th className="min-w-[9.5rem] whitespace-nowrap px-3 py-2 font-medium">{t('customers.phone')}</th>
-                          <th className="w-24 whitespace-nowrap px-3 py-2 text-right font-medium">{t('customers.colOrders')}</th>
-                          <th className="w-32 whitespace-nowrap px-3 py-2 text-right font-medium">{t('customers.colRevenue')}</th>
+                          <th className="w-24 whitespace-nowrap px-3 py-2 text-right font-medium">{t('customers.colLifetimeOrders')}</th>
+                          <th className="w-32 whitespace-nowrap px-3 py-2 text-right font-medium">{t('customers.colPeriodRevenue')}</th>
                           <th className="w-36 whitespace-nowrap px-3 py-2 font-medium">{t('customers.lastPurchase')}</th>
                           <th className="min-w-[8rem] whitespace-nowrap px-3 py-2 font-medium">{t('common.city')}</th>
                           <th className="w-28 whitespace-nowrap px-3 py-2 text-right font-medium" />
                         </tr>
                       </thead>
                       <tbody>
-                        {tableRows.map((row) => (
+                        {pagedRows.map((row) => (
                           <tr key={row.phone} className="border-t border-slate-100">
                             <td className="px-3 py-2.5 font-medium text-slate-900">{row.displayName}</td>
                             <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-slate-600">{row.phone}</td>
@@ -542,7 +617,31 @@ export default function AdminCustomersPage() {
                     </table>
                   </TableScroll>
                 )}
+                {tableRows.length > DIR_PAGE ? (
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-lg bg-slate-100 px-3 py-2 text-sm disabled:opacity-40"
+                      disabled={dirSafe <= 0}
+                      onClick={() => setDirPage((p) => Math.max(0, p - 1))}
+                    >
+                      ←
+                    </button>
+                    <p className="text-sm tabular-nums text-slate-600">
+                      {dirSafe + 1} / {dirPageCount} · {tableRows.length}
+                    </p>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-lg bg-slate-100 px-3 py-2 text-sm disabled:opacity-40"
+                      disabled={dirSafe >= dirPageCount - 1}
+                      onClick={() => setDirPage((p) => Math.min(dirPageCount - 1, p + 1))}
+                    >
+                      →
+                    </button>
+                  </div>
+                ) : null}
               </Section>
+              )}
 
               {detail ? (
                 <div className="fixed inset-0 z-50 flex items-end justify-center md:items-stretch md:justify-end">
@@ -590,6 +689,14 @@ export default function AdminCustomersPage() {
                           {t('customers.lastPurchase')}: {formatInstantDmy(detail.lastRecognizedAt)}
                         </p>
                         <p>
+                          {t('customers.colPeriodRevenue')}: {formatMoney(detail.periodRevenue)} ₸
+                        </p>
+                        <p>
+                          {t('customers.lifetimeRecognized')}:{' '}
+                          {formatMoney(detail.history.reduce((s, row) => s + (row.revenue > 0 ? row.revenue : 0), 0))} ₸
+                        </p>
+                        <p className="text-xs text-slate-500">{t('customers.historyAmountHint')}</p>
+                        <p>
                           {t('customers.createdAt')}: {formatInstantDmy(detail.lastCreatedAt)}
                         </p>
                         {detail.unpaidDebtAmount > 0 ? (
@@ -628,12 +735,20 @@ export default function AdminCustomersPage() {
                             <tbody>
                               {detail.history.map((row) => (
                                 <tr key={row.id} className="border-t border-slate-100">
-                                  <td className="whitespace-nowrap px-3 py-2">{formatInstantDmy(row.createdAt)}</td>
+                                  <td className="whitespace-nowrap px-3 py-2">{formatInstantDmy(row.purchasedAt || row.createdAt)}</td>
                                   <td className="whitespace-nowrap px-3 py-2">{formatInstantDmy(row.recognizedAt)}</td>
                                   <td className="px-3 py-2">{row.cityName}</td>
                                   <td className="whitespace-nowrap px-3 py-2">{paymentCopy(row, t)}</td>
                                   <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
                                     {formatMoney(row.totalSum)} ₸
+                                    {row.isHistorical ? (
+                                      <span className="ml-1 text-[11px] text-slate-500">{t('customers.historicalTag')}</span>
+                                    ) : null}
+                                    {row.inPeriod && row.revenue !== row.totalSum ? (
+                                      <span className="block text-[11px] text-slate-500">
+                                        {t('customers.recognized')}: {formatMoney(row.revenue)} ₸
+                                      </span>
+                                    ) : null}
                                   </td>
                                 </tr>
                               ))}

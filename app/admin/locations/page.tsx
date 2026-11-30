@@ -4,14 +4,25 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   inventoryAdjustFingerprint,
   inventoryRestockFingerprint,
+  inventoryWacAdjustFingerprint,
   runInventoryOperationOnce,
 } from '@/lib/inventoryOperation';
 import Protected from '@/components/Protected';
 import NavAdmin from '@/components/NavAdmin';
 import TransfersPanel from '@/components/TransfersPanel';
 import PreorderDemandPanel from '@/components/PreorderDemandPanel';
+import { countUncoveredPreorderOrders, type PreorderDemandOrder } from '@/lib/preorderDemand';
 import { supabase } from '@/lib/supabaseClient';
 import { PRODUCT_CATALOG_SELECT, type City, type Product } from '@/lib/types';
+import {
+  PURCHASE_LOTS_HREF,
+  WAC_LOCATIONS_STATUS_RPC,
+  mapLocationsStockError,
+  parseWacLocationsMode,
+  type WacLocationsMode,
+} from '@/lib/wacLocations';
+import { wacUnitFromPool } from '@/lib/wacPurchaseLots';
+import { useTranslation } from '@/lib/i18n';
 
 interface InventoryRow {
   id: string;
@@ -23,6 +34,7 @@ interface InventoryRow {
 }
 
 export default function AdminLocationsPage() {
+  const { t } = useTranslation();
   const [cities, setCities] = useState<City[]>([]);
   const [selectedCity, setSelectedCity] = useState<string | null>('ALL');
   const [inventory, setInventory] = useState<InventoryRow[]>([]);
@@ -38,15 +50,25 @@ export default function AdminLocationsPage() {
     product_id: '',
     qty_add: '',
   });
-  const [adjustForm, setAdjustForm] = useState({ new_qty: '' });
+  const [adjustForm, setAdjustForm] = useState({
+    new_qty: '',
+    reason: '',
+    value_delta: '',
+    confirm_zero: false,
+    pnl_class: '',
+  });
+  const [wacMode, setWacMode] = useState<WacLocationsMode>('unknown');
+  const [wacStatusError, setWacStatusError] = useState<string | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [showHiddenCities, setShowHiddenCities] = useState(false);
   const [cityActionError, setCityActionError] = useState<string | null>(null);
   const [stockBusy, setStockBusy] = useState(false);
+  const [adjustWac, setAdjustWac] = useState<number | null>(null);
   const [movements, setMovements] = useState<
     Array<{
       id: string;
       created_at: string;
+      occurred_at?: string | null;
       type: string;
       qty_delta: number;
       city_id: string;
@@ -55,6 +77,52 @@ export default function AdminLocationsPage() {
     }>
   >([]);
   const [profilesById, setProfilesById] = useState<Map<string, string>>(new Map());
+  const [locationsTab, setLocationsTab] = useState<'stock' | 'transfers' | 'preorders'>(() => {
+    if (typeof window === 'undefined') return 'stock';
+    return new URLSearchParams(window.location.search).get('transfer')?.trim() ? 'transfers' : 'stock';
+  });
+  const [uncoveredOrderCount, setUncoveredOrderCount] = useState(0);
+  const [uncoveredTick, setUncoveredTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => {
+      if (new URLSearchParams(window.location.search).get('transfer')?.trim()) {
+        setLocationsTab('transfers');
+      }
+    };
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('id, order_number, seller_id, city_id, pickup_date, order_items!order_items_order_id_fkey(product_id, product_name_snapshot, qty, qty_reserved)')
+        .eq('is_preorder', true)
+        .eq('preorder_status', 'pending')
+        .neq('status', 'canceled');
+      if (cancelled) return;
+      if (error) {
+        setUncoveredOrderCount(0);
+        return;
+      }
+      const mapped: PreorderDemandOrder[] = (data || []).map((row) => ({
+        id: row.id as string,
+        order_number: (row.order_number as string | null) || null,
+        seller_id: row.seller_id as string,
+        city_id: row.city_id as string,
+        pickup_date: (row.pickup_date as string | null) || null,
+        order_items: (row.order_items as PreorderDemandOrder['order_items']) || [],
+      }));
+      setUncoveredOrderCount(countUncoveredPreorderOrders(mapped));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [uncoveredTick]);
 
   const isCityActive = (c: City) => c.is_active !== false;
   const activeCities = useMemo(() => cities.filter(isCityActive), [cities]);
@@ -63,7 +131,7 @@ export default function AdminLocationsPage() {
   const priceByProductId = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of products) {
-      map.set(p.id, Number((p as any).price_retail ?? 0));
+      map.set(p.id, Number(p.price_retail ?? 0));
     }
     return map;
   }, [products]);
@@ -94,8 +162,17 @@ export default function AdminLocationsPage() {
     return null;
   }
 
+  async function loadWacMode() {
+    const { data, error } = await supabase.rpc(WAC_LOCATIONS_STATUS_RPC);
+    const mode = parseWacLocationsMode(data, error);
+    setWacMode(mode);
+    setWacStatusError(error ? error.message : null);
+    return mode;
+  }
+
   useEffect(() => {
     loadCities();
+    void loadWacMode();
     supabase
       .from('products')
       .select(PRODUCT_CATALOG_SELECT)
@@ -199,8 +276,8 @@ export default function AdminLocationsPage() {
     }
     let q = supabase
       .from('inventory_movements')
-      .select('id, created_at, type, qty_delta, city_id, product_id, created_by')
-      .order('created_at', { ascending: false })
+      .select('id, created_at, occurred_at, type, qty_delta, city_id, product_id, created_by')
+      .order('occurred_at', { ascending: false })
       .limit(30);
     if (cityId !== 'ALL') q = q.eq('city_id', cityId);
     const { data } = await q;
@@ -313,6 +390,11 @@ export default function AdminLocationsPage() {
       alert('Приход возможен только в активный город');
       return;
     }
+    const liveMode = await loadWacMode();
+    if (liveMode === 'active') {
+      alert(mapLocationsStockError('WAC active: use purchase lot receive, not restock'));
+      return;
+    }
     const cityId = restockForm.city_id;
     const productId = restockForm.product_id;
     const fingerprint = inventoryRestockFingerprint(cityId, productId, qty);
@@ -325,7 +407,7 @@ export default function AdminLocationsPage() {
           p_product_id: productId,
           p_qty: qty,
         });
-        if (error) throw new Error(error.message);
+        if (error) throw new Error(mapLocationsStockError(error.message));
       });
       setRestockForm({ city_id: '', product_id: '', qty_add: '' });
       setShowRestock(false);
@@ -333,7 +415,7 @@ export default function AdminLocationsPage() {
       else if (selectedCity) await loadInventory(selectedCity);
       await loadMovements(selectedCity);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Не удалось добавить приход');
+      alert(err instanceof Error ? mapLocationsStockError(err.message) : 'Не удалось добавить приход');
     } finally {
       setStockBusy(false);
     }
@@ -353,25 +435,68 @@ export default function AdminLocationsPage() {
       alert('Сначала восстановите город');
       return;
     }
-    const fingerprint = inventoryAdjustFingerprint(selectedCity, adjustRow.product_id, newQty);
+    const liveMode = await loadWacMode();
+    const useWac = liveMode === 'active';
+    const reason = adjustForm.reason.trim();
+    const valueDelta = Number(adjustForm.value_delta);
+    if (useWac) {
+      if (!reason) {
+        alert('Укажите причину корректировки.');
+        return;
+      }
+      if (Number.isNaN(valueDelta)) {
+        alert('Укажите сумму изменения стоимости запаса (₸).');
+        return;
+      }
+      const qtyChanged = newQty !== Number(adjustRow.qty_on_hand);
+      if (qtyChanged && valueDelta === 0 && !adjustForm.confirm_zero) {
+        alert('При нулевой сумме изменения стоимости нужно явное подтверждение.');
+        return;
+      }
+    }
+    const fingerprint = useWac
+      ? inventoryWacAdjustFingerprint({
+          cityId: selectedCity,
+          productId: adjustRow.product_id,
+          newQty,
+          reason,
+          valueDelta,
+          confirmZero: adjustForm.confirm_zero,
+          pnlClass: adjustForm.pnl_class,
+        })
+      : inventoryAdjustFingerprint(selectedCity, adjustRow.product_id, newQty);
     setStockBusy(true);
     try {
       await runInventoryOperationOnce('adjust', fingerprint, async (operationId) => {
+        if (useWac) {
+          const { error } = await supabase.rpc('admin_wac_inventory_adjust', {
+            p_operation_id: operationId,
+            p_city_id: selectedCity,
+            p_product_id: adjustRow.product_id,
+            p_new_qty: newQty,
+            p_reason: reason,
+            p_value_delta: valueDelta,
+            p_confirm_zero_value: adjustForm.confirm_zero,
+            p_pnl_class: adjustForm.pnl_class || null,
+          });
+          if (error) throw new Error(mapLocationsStockError(error.message));
+          return;
+        }
         const { error } = await supabase.rpc('apply_inventory_adjust', {
           p_operation_id: operationId,
           p_city_id: selectedCity,
           p_product_id: adjustRow.product_id,
           p_new_qty: newQty,
         });
-        if (error) throw new Error(error.message);
+        if (error) throw new Error(mapLocationsStockError(error.message));
       });
       setAdjustRow(null);
-      setAdjustForm({ new_qty: '' });
+      setAdjustForm({ new_qty: '', reason: '', value_delta: '', confirm_zero: false, pnl_class: '' });
       setShowAdjust(false);
       await loadInventory(selectedCity);
       await loadMovements(selectedCity);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Не удалось сохранить корректировку');
+      alert(err instanceof Error ? mapLocationsStockError(err.message) : 'Не удалось сохранить корректировку');
     } finally {
       setStockBusy(false);
     }
@@ -381,9 +506,124 @@ export default function AdminLocationsPage() {
     <Protected role="admin">
       <div className="min-h-screen bg-white">
         <NavAdmin />
-        <div className="p-4">
-          <h1 className="text-2xl font-bold mb-4 text-gray-900">Склады</h1>
+        <div className="p-4 max-w-full overflow-x-hidden">
+          <h1 className="text-xl font-semibold mb-4 text-gray-900">{t('admin.locations')}</h1>
+          {wacMode === 'active' ? (
+            <p className="mb-4 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3">
+              WAC активен (статус с сервера). Приход — только партии закупки. Корректировка — с причиной и суммой
+              стоимости. Режим не переключается из браузера.
+            </p>
+          ) : null}
+          {wacMode === 'unknown' ? (
+            <p className="mb-4 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
+              Не удалось прочитать статус WAC{wacStatusError ? `: ${wacStatusError}` : ''}. Сервер сам отклонит
+              запрещённые операции.
+            </p>
+          ) : null}
 
+          <div className="flex gap-2 mb-4 flex-wrap" role="tablist" aria-label={t('admin.locations')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={locationsTab === 'stock'}
+              className={`min-h-11 px-4 py-2 rounded-lg ${
+                locationsTab === 'stock' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
+              }`}
+              onClick={() => setLocationsTab('stock')}
+            >
+              {t('locations.tabStock')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={locationsTab === 'transfers'}
+              className={`min-h-11 px-4 py-2 rounded-lg ${
+                locationsTab === 'transfers' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
+              }`}
+              onClick={() => setLocationsTab('transfers')}
+            >
+              {t('locations.tabTransfers')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={locationsTab === 'preorders'}
+              aria-label={
+                uncoveredOrderCount > 0
+                  ? `${t('locations.tabUncoveredPreorders')} ${uncoveredOrderCount}`
+                  : t('locations.tabUncoveredPreorders')
+              }
+              className={`min-h-11 px-4 py-2 rounded-lg inline-flex items-center gap-2 ${
+                uncoveredOrderCount > 0
+                  ? locationsTab === 'preorders'
+                    ? 'bg-red-600 text-white'
+                    : 'bg-red-50 text-red-800 ring-1 ring-red-400'
+                  : locationsTab === 'preorders'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-gray-200 text-gray-900'
+              }`}
+              onClick={() => {
+                setLocationsTab('preorders');
+                setUncoveredTick((n) => n + 1);
+              }}
+            >
+              <span>{t('locations.tabUncoveredPreorders')}</span>
+              {uncoveredOrderCount > 0 ? (
+                <span className={`tabular-nums min-w-6 px-1.5 py-0.5 rounded-full text-xs font-semibold ${
+                  locationsTab === 'preorders' ? 'bg-white text-red-700' : 'bg-red-600 text-white'
+                }`}>
+                  {uncoveredOrderCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
+          {locationsTab === 'transfers' ? (
+            <TransfersPanel
+              cities={cities}
+              products={products}
+              selectedCity={selectedCity}
+              onChanged={async () => {
+                if (selectedCity === 'ALL') await loadInventoryAll();
+                else if (selectedCity) await loadInventory(selectedCity);
+                await loadMovements(selectedCity);
+                setUncoveredTick((n) => n + 1);
+              }}
+            />
+          ) : null}
+
+          {locationsTab === 'preorders' ? (
+            <div>
+              <p className="text-sm text-gray-600 mb-3">{t('locations.uncoveredCountHint')}</p>
+              <div className="flex gap-2 mb-4 max-w-full flex-wrap min-h-11">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCity('ALL')}
+                  className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
+                    selectedCity === 'ALL' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
+                  }`}
+                >
+                  Весь КЗ
+                </button>
+                {activeCities.map((c) => (
+                  <button
+                    type="button"
+                    key={c.id}
+                    onClick={() => setSelectedCity(c.id)}
+                    className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
+                      selectedCity === c.id ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
+                    }`}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+              {selectedCity ? <PreorderDemandPanel cityId={selectedCity} /> : null}
+            </div>
+          ) : null}
+
+          {locationsTab === 'stock' ? (
+          <>
           <div className="flex gap-2 mb-4 flex-wrap">
             <button
               onClick={() => {
@@ -395,23 +635,32 @@ export default function AdminLocationsPage() {
             >
               + Город
             </button>
-            <button
-              onClick={() => {
-                setShowRestock(true);
-                const restockCity =
-                  selectedCity && selectedCity !== 'ALL' && activeCities.some((c) => c.id === selectedCity)
-                    ? selectedCity
-                    : '';
-                setRestockForm({
-                  city_id: restockCity,
-                  product_id: '',
-                  qty_add: '',
-                });
-              }}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg"
-            >
-              Приход товара
-            </button>
+            {wacMode === 'active' ? (
+              <a
+                href={PURCHASE_LOTS_HREF}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg inline-flex items-center"
+              >
+                Приход через партии
+              </a>
+            ) : (
+              <button
+                onClick={() => {
+                  setShowRestock(true);
+                  const restockCity =
+                    selectedCity && selectedCity !== 'ALL' && activeCities.some((c) => c.id === selectedCity)
+                      ? selectedCity
+                      : '';
+                  setRestockForm({
+                    city_id: restockCity,
+                    product_id: '',
+                    qty_add: '',
+                  });
+                }}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg"
+              >
+                Приход товара
+              </button>
+            )}
             <button
               onClick={() => setSelectedCity('ALL')}
               className={`px-4 py-2 rounded-lg ${
@@ -421,17 +670,6 @@ export default function AdminLocationsPage() {
               Весь КЗ
             </button>
           </div>
-
-          <TransfersPanel
-            cities={cities}
-            products={products}
-            selectedCity={selectedCity}
-            onChanged={async () => {
-              if (selectedCity === 'ALL') await loadInventoryAll();
-              else if (selectedCity) await loadInventory(selectedCity);
-              await loadMovements(selectedCity);
-            }}
-          />
 
           {cityActionError && (
             <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">{cityActionError}</div>
@@ -525,10 +763,10 @@ export default function AdminLocationsPage() {
             </div>
           )}
 
-          <div className="flex gap-2 mb-4 overflow-x-auto pb-2 flex-wrap">
+          <div className="flex gap-2 mb-4 max-w-full flex-wrap min-h-11">
             <button
               onClick={() => setSelectedCity('ALL')}
-              className={`px-4 py-2 rounded-lg whitespace-nowrap ${
+              className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
                 selectedCity === 'ALL' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
               }`}
             >
@@ -538,7 +776,7 @@ export default function AdminLocationsPage() {
               <div key={c.id} className="flex items-center gap-1">
                 <button
                   onClick={() => setSelectedCity(c.id)}
-                  className={`px-4 py-2 rounded-lg whitespace-nowrap ${
+                  className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
                     selectedCity === c.id ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
                   }`}
                 >
@@ -612,8 +850,6 @@ export default function AdminLocationsPage() {
             )}
           </div>
 
-          {selectedCity && <PreorderDemandPanel cityId={selectedCity} />}
-
           {selectedCity && (
             <div>
               <h2 className="font-bold mb-2 text-gray-900">
@@ -626,19 +862,26 @@ export default function AdminLocationsPage() {
                 {inventory.map((row) => (
                   <div
                     key={row.id}
-                    className="flex justify-between items-center p-4 bg-gray-100 rounded-lg"
+                    className="flex min-w-0 justify-between items-center gap-3 rounded-xl border border-[var(--app-border)] bg-white p-4 shadow-sm"
                   >
-                    <div>
-                      <p className="font-medium text-gray-900">{row.product_name}</p>
-                      <p className="text-sm text-gray-600">
-                        Остаток: {row.qty_on_hand}
-                        {row.qty_reserved
-                          ? ` · резерв: ${row.qty_reserved} · доступно: ${Math.max(0, row.qty_on_hand) - row.qty_reserved}`
-                          : ''}
-                        {selectedCity !== 'ALL'
-                          ? ` (порог: ${row.low_stock_threshold})`
-                          : ''}
-                      </p>
+                    <div className="min-w-0">
+                      <p className="font-medium text-gray-900 break-words">{row.product_name}</p>
+                      <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
+                          {t('stock.physical')}: {row.qty_on_hand}
+                        </span>
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-800">
+                          {t('stock.reserved')}: {row.qty_reserved || 0}
+                        </span>
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-800">
+                          {t('stock.available')}: {Math.max(0, row.qty_on_hand) - (row.qty_reserved || 0)}
+                        </span>
+                        {selectedCity !== 'ALL' ? (
+                          <span className="rounded-full bg-slate-50 px-2 py-0.5 text-slate-500">
+                            порог: {row.low_stock_threshold}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                     {selectedCity === 'ALL' || hiddenCities.some((c) => c.id === selectedCity) ? (
                       <button
@@ -656,8 +899,28 @@ export default function AdminLocationsPage() {
                       <button
                         onClick={() => {
                           setAdjustRow(row);
-                          setAdjustForm({ new_qty: String(row.qty_on_hand) });
+                          setAdjustForm({
+                            new_qty: String(row.qty_on_hand),
+                            reason: '',
+                            value_delta: '',
+                            confirm_zero: false,
+                            pnl_class: '',
+                          });
+                          setAdjustWac(null);
                           setShowAdjust(true);
+                          void (async () => {
+                            const [{ data: led }, { data: inv }] = await Promise.all([
+                              supabase
+                                .from('product_cost_ledger')
+                                .select('inventory_value')
+                                .eq('product_id', row.product_id)
+                                .maybeSingle(),
+                              supabase.from('inventory').select('qty_on_hand').eq('product_id', row.product_id),
+                            ]);
+                            const val = Number(led?.inventory_value ?? NaN);
+                            const qty = (inv || []).reduce((s, r) => s + Number(r.qty_on_hand || 0), 0);
+                            setAdjustWac(wacUnitFromPool(val, qty));
+                          })();
                         }}
                         className="px-3 py-1 bg-blue-600 text-white rounded text-sm"
                       >
@@ -691,7 +954,7 @@ export default function AdminLocationsPage() {
                         m.product_id.slice(0, 8);
                       const cityName = cities.find((c) => c.id === m.city_id)?.name || m.city_id.slice(0, 8);
                       const who = m.created_by ? profilesById.get(m.created_by) || m.created_by.slice(0, 8) : '—';
-                      const when = new Date(m.created_at).toLocaleString('ru-KZ');
+                      const when = new Date(m.occurred_at || m.created_at).toLocaleString('ru-KZ');
                       const typeLabel =
                         m.type === 'restock'
                           ? 'приход'
@@ -706,7 +969,9 @@ export default function AdminLocationsPage() {
                                   : m.type === 'transfer_in'
                                     ? 'перемещение (получение)'
                                     : m.type === 'transfer_cancel'
-                                      ? 'перемещение (отмена)'
+                                      ? Number(m.qty_delta) > 0
+                                        ? 'перемещение (возврат остатка)'
+                                        : 'перемещение (отмена)'
                                       : m.type === 'seller_goods_out'
                                         ? 'выдача продавцу'
                                         : m.type === 'seller_goods_in'
@@ -723,19 +988,78 @@ export default function AdminLocationsPage() {
               </div>
             </div>
           )}
+          </>
+          ) : null}
 
           {showAdjust && adjustRow && (
             <div className="fixed inset-0 bg-black/30 flex items-center justify-center p-4 z-50">
               <div className="bg-white rounded-xl p-6 max-w-sm w-full">
                 <h2 className="font-bold mb-2 text-gray-900">Корректировка: {adjustRow.product_name}</h2>
+                <p className="text-xs text-gray-700 mb-1">
+                  {t('locations.currentQty')}: {adjustRow.qty_on_hand}
+                  {Number.isFinite(Number(adjustForm.new_qty))
+                    ? ` · ${t('locations.qtyChange')}: ${Number(adjustForm.new_qty) - Number(adjustRow.qty_on_hand)}`
+                    : ''}
+                </p>
+                {adjustWac != null ? (
+                  <p className="text-xs text-gray-700 mb-2">
+                    {t('locations.currentWac')}: {adjustWac} ₸
+                  </p>
+                ) : null}
+                <label className="block text-xs text-gray-700 mb-1" htmlFor="adjust-new-qty">
+                  {t('locations.newPhysicalQty')}
+                </label>
                 <input
+                  id="adjust-new-qty"
                   type="number"
                   step={products.find((p) => p.id === adjustRow.product_id)?.unit === 'kg' ? '0.001' : '1'}
                   min="0"
                   value={adjustForm.new_qty}
-                  onChange={(e) => setAdjustForm({ new_qty: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded mb-4 bg-white text-gray-900"
+                  onChange={(e) => setAdjustForm({ ...adjustForm, new_qty: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded mb-3 bg-white text-gray-900"
                 />
+                {wacMode !== 'preparing' ? (
+                  <div className="space-y-2 mb-4">
+                    <p className="text-xs text-gray-600">
+                      При активном WAC сервер требует причину и сумму. Поля не подменяют проверку на сервере.
+                    </p>
+                    <input
+                      placeholder="Причина"
+                      value={adjustForm.reason}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="Изменение стоимости, ₸"
+                      value={adjustForm.value_delta}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, value_delta: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+                    />
+                    <p className="text-xs text-gray-600">{t('locations.valueDeltaHelp')}</p>
+                    <select
+                      value={adjustForm.pnl_class}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, pnl_class: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+                    >
+                      <option value="">{t('locations.pnlDefault')}</option>
+                      <option value="inventory">{t('locations.pnlInventory')}</option>
+                      <option value="pnl_loss">{t('locations.pnlLoss')}</option>
+                      <option value="pnl_skip">{t('locations.pnlSkip')}</option>
+                    </select>
+                    <label className="flex items-center gap-2 text-sm text-gray-800">
+                      <input
+                        type="checkbox"
+                        checked={adjustForm.confirm_zero}
+                        onChange={(e) => setAdjustForm({ ...adjustForm, confirm_zero: e.target.checked })}
+                      />
+                      Подтверждаю нулевую сумму изменения стоимости
+                    </label>
+                  </div>
+                ) : (
+                  <div className="mb-4" />
+                )}
                 <div className="flex gap-2">
                   <button
                     onClick={handleAdjust}

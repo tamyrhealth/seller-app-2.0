@@ -70,9 +70,15 @@ const RAW_GEO_CITIES: RawGeo[] = [
   { id: 'karazhal', nameRu: 'Каражал', nameKz: 'Қаражал', lat: 48.0078, lng: 70.7906, aliases: ['Karazhal'] },
 ];
 
-/** Exact warehouse names that are not geographic, mapped to a geo city id. */
-const RAW_EXCEPTIONS: Record<string, string> = {
-  SKLAD: 'almaty',
+/** Exact warehouse names that are not geographic. Empty: do not invent a city. */
+const RAW_EXCEPTIONS: Record<string, string> = {};
+
+/**
+ * Warehouse codes that are not city names but have a known host city.
+ * Used only for map pins / transfer routes — not for assistant city matching.
+ * Coords stay at the city centroid (approximate), not a building address.
+ */
+const MAP_WAREHOUSE_HOST_GEO: Record<string, string> = {
   sklad: 'almaty',
 };
 
@@ -142,6 +148,27 @@ export function findKzGeoCity(name: string): KzGeoCity | null {
     return city;
   }
   return null;
+}
+
+/** Map pin / transfer overlay geo. SKLAD is still not a city name in findKzGeoCity. */
+export function findMapLocationGeo(name: string): KzGeoCity | null {
+  const geo = findKzGeoCity(name);
+  if (geo) return geo;
+  const hostId = MAP_WAREHOUSE_HOST_GEO[normalizeMapAlias(name)];
+  return hostId ? GEO_BY_ID.get(hostId) || null : null;
+}
+
+export function isApproximateMapLocation(name: string): boolean {
+  return Boolean(MAP_WAREHOUSE_HOST_GEO[normalizeMapAlias(name)]);
+}
+
+export function mapWarehouseDisplayName(name: string, lang: 'ru' | 'kz' = 'ru'): string {
+  const raw = String(name || '').trim();
+  if (!isApproximateMapLocation(raw)) return raw;
+  const geo = findMapLocationGeo(raw);
+  if (!geo) return raw;
+  const city = lang === 'kz' ? geo.nameKz : geo.nameRu;
+  return `SKLAD — ${city}`;
 }
 
 export function classifyWarehouseNames(names: string[]): { recognized: Array<{ name: string; geoId: string }>; unknown: string[] } {

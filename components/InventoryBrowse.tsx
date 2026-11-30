@@ -106,14 +106,14 @@ export default function InventoryBrowse() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={t('common.search')}
-          className="w-full max-w-md px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+          className="w-full max-w-md min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-base"
         />
       </div>
       <div className="flex gap-2 mb-4 overflow-x-auto pb-2 flex-wrap">
         <button
           type="button"
           onClick={() => setSelectedCity('ALL')}
-          className={`px-4 py-2 rounded-lg whitespace-nowrap ${
+          className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
             selectedCity === 'ALL' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
           }`}
         >
@@ -124,7 +124,7 @@ export default function InventoryBrowse() {
             key={c.id}
             type="button"
             onClick={() => setSelectedCity(c.id)}
-            className={`px-4 py-2 rounded-lg whitespace-nowrap ${
+            className={`min-h-11 px-4 py-2 rounded-lg whitespace-nowrap ${
               selectedCity === c.id ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-900'
             }`}
           >
@@ -149,14 +149,19 @@ export default function InventoryBrowse() {
                     {cityRows.map((row) => (
                       <div
                         key={`${row.city_id}:${row.product_id}`}
-                        className="flex justify-between items-center p-4 bg-gray-100 rounded-lg"
+                        className="flex justify-between items-start gap-3 p-4 bg-gray-100 rounded-lg"
                       >
-                        <p className="font-medium text-gray-900">{row.product_name}</p>
-                        <p className="text-sm text-gray-900 whitespace-nowrap ml-3">
-                          {availableQty(row.qty_on_hand, row.qty_reserved)} {row.unit}
-                          {row.qty_reserved
-                            ? ` (${t('stock.reserved')}: ${row.qty_reserved})`
-                            : ''}
+                        <p className="font-medium text-gray-900 min-w-0 break-words">{row.product_name}</p>
+                        <p className="text-sm text-gray-900 text-right shrink-0">
+                          <span className="block">
+                            {t('stock.physical')}: {row.qty_on_hand} {row.unit}
+                          </span>
+                          <span className="block">
+                            {t('stock.reserved')}: {row.qty_reserved}
+                          </span>
+                          <span className="block font-medium">
+                            {t('stock.available')}: {availableQty(row.qty_on_hand, row.qty_reserved)}
+                          </span>
                         </p>
                       </div>
                     ))}

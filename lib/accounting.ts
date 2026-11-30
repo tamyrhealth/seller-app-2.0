@@ -4,10 +4,14 @@
  */
 
 export type OrderForAccounting = {
+  id?: string | null;
+  order_number?: string | null;
   status?: string | null;
   payment_type?: string | null;
   total_sum?: number | null;
   created_at?: string | null;
+  sold_at?: string | null;
+  is_historical?: boolean | null;
   is_preorder?: boolean | null;
   preorder_status?: string | null;
   fulfilled_at?: string | null;
@@ -16,6 +20,20 @@ export type OrderForAccounting = {
   debt_paid_at?: string | null;
   debt_payment_method?: string | null;
 };
+
+function parseInstant(raw: string | null | undefined): Date | null {
+  if (raw == null || String(raw).trim() === '') return null;
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Фактическое время продажи: sold_at, иначе created_at. Не дата оплаты и не дата регистрации. */
+export function getEffectiveSaleAt(order: {
+  sold_at?: string | null;
+  created_at?: string | null;
+}): Date | null {
+  return parseInstant(order.sold_at) || parseInstant(order.created_at);
+}
 
 /** Парсер DD.MM.YYYY. Строгий формат. */
 export function parseDDMMYYYY(s: string): { y: number; m: number; d: number } | null {
@@ -79,7 +97,7 @@ export function isOrderPaid(order: OrderForAccounting): boolean {
  * Дата для учёта в выручке (accounting timestamp).
  * - debt: debt_paid_at если paid, иначе null
  * - preorder: fulfilled_at если fulfilled, иначе null
- * - иначе: created_at
+ * - иначе: effective_sale_at = COALESCE(sold_at, created_at)
  */
 export function getAccountingTimestamp(order: OrderForAccounting): Date | null {
   return getAccountingDate(order);
@@ -89,7 +107,7 @@ export function getAccountingTimestamp(order: OrderForAccounting): Date | null {
  * Дата учёта в выручке (recognized_at).
  * - Долг (is_debt или payment_type='debt'): debt_paid_at если paid, иначе null
  * - Предзаказ: fulfilled_at если fulfilled, иначе null
- * - Обычный: created_at
+ * - Обычный: COALESCE(sold_at, created_at)
  */
 export function getRecognizedAt(order: OrderForAccounting): Date | null {
   return getAccountingDate(order);
@@ -106,28 +124,74 @@ export function isDateInRange(date: Date, from: Date, toNext: Date): boolean {
   return t >= from.getTime() && t < toNext.getTime();
 }
 
+function isCanceledStatus(status: string | null | undefined): boolean {
+  return status === 'canceled' || status === 'cancelled';
+}
+
+function isDebtOrder(order: OrderForAccounting): boolean {
+  return order.is_debt === true || order.payment_type === 'debt';
+}
+
 /**
- * Accounting date по бизнес-правилам.
- * Долг: is_debt=true ИЛИ payment_type='debt'.
+ * Оперативная статистика продаж (dashboard, /admin/stats, итог /admin/orders).
+ * Оплаченный предзаказ — дата confirm (sold_at/created_at), не fulfilled_at.
+ * Долг — только после полного погашения (debt_paid_at).
+ * Не путать с Cash In и с бухгалтерской реализацией (getAccountingDate).
+ */
+export function getOperationalSalesAt(order: OrderForAccounting): Date | null {
+  if (isCanceledStatus(order.status)) return null;
+  if (isDebtOrder(order)) {
+    if (order.debt_status !== 'paid' || order.debt_paid_at == null || String(order.debt_paid_at).trim() === '') {
+      return null;
+    }
+    return parseInstant(order.debt_paid_at);
+  }
+  if (order.is_preorder === true) {
+    const st = (order.preorder_status || '').toLowerCase();
+    if (st === 'cancelled' || st === 'canceled') return null;
+    if (order.status !== 'confirmed') return null;
+    return getEffectiveSaleAt(order);
+  }
+  return getEffectiveSaleAt(order);
+}
+
+export function isOperationalSalesInRange(
+  order: OrderForAccounting,
+  range: { from: Date; toNext: Date }
+): boolean {
+  const at = getOperationalSalesAt(order);
+  return at != null && at >= range.from && at < range.toNext;
+}
+
+export function sumOperationalSalesInRange(
+  orders: OrderForAccounting[],
+  range: { from: Date; toNext: Date }
+): number {
+  return orders.reduce((sum, o) => {
+    if (!isOperationalSalesInRange(o, range)) return sum;
+    const t = o.total_sum;
+    const val = typeof t === 'number' && !Number.isNaN(t) ? t : 0;
+    return sum + val;
+  }, 0);
+}
+
+/**
+ * Accounting date = бухгалтерская реализация.
+ * Предзаказ: fulfilled_at (себестоимость/прибыль не раньше выдачи).
+ * Долг: debt_paid_at. Обычный заказ: sold_at/created_at.
  */
 export function getAccountingDate(order: OrderForAccounting): Date | null {
   const o = order as OrderForAccounting & { created_at?: string };
-  if (o.status === 'canceled') return null;
-  const isDebt = o.is_debt === true || o.payment_type === 'debt';
-  if (isDebt) {
+  if (isCanceledStatus(o.status)) return null;
+  if (isDebtOrder(o)) {
     if (o.debt_status !== 'paid' || o.debt_paid_at == null || String(o.debt_paid_at).trim() === '') return null;
-    const d = new Date(o.debt_paid_at);
-    return isNaN(d.getTime()) ? null : d;
+    return parseInstant(o.debt_paid_at);
   }
   if (o.is_preorder === true || o.preorder_status === 'fulfilled') {
     if (o.preorder_status !== 'fulfilled' || o.fulfilled_at == null || String(o.fulfilled_at).trim() === '') return null;
-    const d = new Date(o.fulfilled_at);
-    return isNaN(d.getTime()) ? null : d;
+    return parseInstant(o.fulfilled_at);
   }
-  const created = o.created_at ?? null;
-  if (!created || String(created).trim() === '') return null;
-  const d = new Date(created);
-  return isNaN(d.getTime()) ? null : d;
+  return getEffectiveSaleAt(o);
 }
 
 /** Заказ попадает в диапазон по accounting_date */

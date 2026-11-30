@@ -1,4 +1,5 @@
 import { compactKey, levenshtein, nameKey } from '@/lib/assistant/nameFold';
+import { isBareContactLabel, isContactOrPhoneLine, stripContactDecorators } from '@/lib/assistant/invoiceLayout';
 
 export type SellerMatchRow = { id: string; display_name: string; city_id: string | null };
 export type CityMatchRow = { id: string; name: string };
@@ -52,7 +53,15 @@ export function resolveSellerAndCity(
 } {
   const errors: { code: string; message: string }[] = [];
   const cityById = new Map(cities.map((c) => [c.id, c]));
-  const sellerMatches = matchSellers(sellerQuery, sellers.filter((s) => s.city_id));
+  const sellerQueryClean =
+    isContactOrPhoneLine(sellerQuery) || isBareContactLabel(stripContactDecorators(sellerQuery))
+      ? ''
+      : stripContactDecorators(sellerQuery);
+  const cityQueryClean =
+    isContactOrPhoneLine(cityQuery) || isBareContactLabel(stripContactDecorators(cityQuery))
+      ? ''
+      : stripContactDecorators(cityQuery);
+  const sellerMatches = matchSellers(sellerQueryClean, sellers.filter((s) => s.city_id));
   const seller_candidates = sellerMatches.map((s) => ({
     id: s.id,
     name: s.display_name,
@@ -60,13 +69,13 @@ export function resolveSellerAndCity(
   }));
 
   let seller_id: string | null = null;
-  let seller_name: string | null = sellerQuery || null;
-  if (!nameKey(sellerQuery)) {
+  let seller_name: string | null = sellerQueryClean || null;
+  if (!nameKey(sellerQueryClean)) {
     errors.push({ code: 'seller_missing', message: 'Продавец не указан. Напишите имя существующего продавца.' });
   } else if (sellerMatches.length === 0) {
     errors.push({
       code: 'seller_not_found',
-      message: `Продавец «${sellerQuery}» не найден. Нового продавца не создаю.`,
+      message: `Продавец «${sellerQueryClean}» не найден. Нового продавца не создаю.`,
     });
   } else if (sellerMatches.length > 1) {
     errors.push({
@@ -80,17 +89,23 @@ export function resolveSellerAndCity(
     seller_name = sellerMatches[0].display_name || sellerQuery;
   }
 
-  const cityMatches = matchCities(cityQuery, cities);
+  const cityMatches = matchCities(cityQueryClean, cities);
   const city_candidates = cityMatches.map((c) => c.name);
   let city_id: string | null = null;
-  let city_name: string | null = cityQuery || null;
+  let city_name: string | null = cityQueryClean || null;
   const sellerRow = seller_id ? sellers.find((s) => s.id === seller_id) : null;
 
-  if (nameKey(cityQuery)) {
+  if (nameKey(cityQueryClean)) {
     if (cityMatches.length === 0) {
-      errors.push({ code: 'city_not_found', message: `Город «${cityQuery}» не найден. Новый склад не создаю.` });
+      errors.push({ code: 'city_not_found', message: `Город «${cityQueryClean}» не найден. Новый склад не создаю.` });
     } else if (cityMatches.length > 1) {
-      errors.push({ code: 'city_ambiguous', message: `Несколько городов: ${city_candidates.join(', ')}. Уточните.` });
+      const sellerCity = sellerRow?.city_id ? cityMatches.find((c) => c.id === sellerRow.city_id) : null;
+      if (sellerCity) {
+        city_id = sellerCity.id;
+        city_name = sellerCity.name;
+      } else {
+        errors.push({ code: 'city_ambiguous', message: `Несколько городов: ${city_candidates.join(', ')}. Уточните.` });
+      }
     } else {
       city_id = cityMatches[0].id;
       city_name = cityMatches[0].name;

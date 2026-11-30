@@ -1,8 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import { looksLikeInvoice, extractPhones } from '@/lib/assistant/paymentParse';
-import { hasInvoiceDraftSignals, parseInvoiceItemLines } from '@/lib/assistant/invoiceLines';
-import { parseInvoiceStructured } from '@/lib/assistant/invoiceParse';
+import {
+  hasInvoiceDraftSignals,
+  isIncompleteInvoiceWithoutItems,
+  parseInvoiceItemLines,
+} from '@/lib/assistant/invoiceLines';
+import {
+  isUnsupportedChatOperation,
+  parseInvoiceStructured,
+  UNSUPPORTED_CHAT_OPERATIONS_MESSAGE,
+} from '@/lib/assistant/invoiceParse';
 import { generateAssistantReply } from '@/lib/assistant/runModel';
 import { resolveInvoiceDraft } from '@/lib/assistant/resolveOrder';
 import { buildDraftChatMessage } from '@/lib/assistant/draftSummary';
@@ -17,6 +25,23 @@ import type { TransferPreviewCard } from '@/lib/assistant/transferTypes';
 import { parseTransferManageIntent } from '@/lib/assistant/transferManageIntent';
 import { resolveTransferManage } from '@/lib/assistant/resolveTransferManage';
 import type { TransferManagePreview } from '@/lib/assistant/transferManageTypes';
+import { isPhoneFollowUpMessage } from '@/lib/assistant/phoneFollowUp';
+import type { AssistantOpPreview } from '@/lib/assistant/opTypes';
+import {
+  AMBIGUOUS_MONEY_MESSAGE,
+  CONFIRM_PHRASE_MESSAGE,
+  MULTI_OP_MESSAGE,
+  RETURN_GOODS_NOT_IMPLEMENTED,
+  detectMultiOp,
+  isConfirmPhrase,
+  isAmbiguousMoneyText,
+  isFulfillText,
+  isRemitText,
+  isRepayDebtText,
+  isReturnGoodsText,
+} from '@/lib/assistant/opIntent';
+import { resolveFulfillPreorder, resolveRemittance, resolveRepayDebt } from '@/lib/assistant/resolveOp';
+import { parseOrderNumberQuery } from '@/lib/orderNumber';
 
 type HistoryRow = { role: string; content: string };
 
@@ -60,7 +85,23 @@ export type AssistantTurn = {
   transfer: TurnTransferDraft | null;
   cancel: CancelPreview | null;
   transferManage: TransferManagePreview | null;
+  op: AssistantOpPreview | null;
 };
+
+function emptyTurn(content: string): AssistantTurn {
+  return { content, draft: null, transfer: null, cancel: null, transferManage: null, op: null };
+}
+
+function contextualOrderNumber(text: string, history: HistoryRow[]): string | null {
+  const own = parseOrderNumberQuery(text);
+  if (own) return own;
+  if (!/(этот|из этого|последн|его предзаказ|этот долг|осы\s+тапсырыс)/i.test(text)) return null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const found = String(history[i].content || '').match(/N\d{5,}/i);
+    if (found) return parseOrderNumberQuery(found[0]);
+  }
+  return null;
+}
 
 export async function generateAssistantTurn(
   db: SupabaseClient,
@@ -71,6 +112,11 @@ export async function generateAssistantTurn(
   const started = Date.now();
   const remaining = () => ASSISTANT_REQUEST_DEADLINE_MS - (Date.now() - started);
 
+  if (isConfirmPhrase(userText)) return emptyTurn(CONFIRM_PHRASE_MESSAGE);
+
+  const multi = detectMultiOp(userText);
+  if (multi) return emptyTurn(MULTI_OP_MESSAGE);
+
   const transferManageIntent = parseTransferManageIntent(userText);
   if (transferManageIntent) {
     const resolved = await resolveTransferManage(db, transferManageIntent, {
@@ -78,13 +124,35 @@ export async function generateAssistantTurn(
       role: actor.role,
       can_manage_transfers: actor.can_manage_transfers === true,
     });
-    return { content: resolved.content, draft: null, transfer: null, cancel: null, transferManage: resolved.preview };
+    return { content: resolved.content, draft: null, transfer: null, cancel: null, transferManage: resolved.preview, op: null };
   }
 
   const cancelIntent = parseCancelIntent(userText);
   if (cancelIntent) {
     const resolved = await resolveCancelPreview(db, cancelIntent.canonicalNumber || cancelIntent.orderQuery, actor);
-    return { content: resolved.content, draft: null, transfer: null, cancel: resolved.preview, transferManage: null };
+    return { content: resolved.content, draft: null, transfer: null, cancel: resolved.preview, transferManage: null, op: null };
+  }
+
+  if (isReturnGoodsText(userText) && !isRepayDebtText(userText)) {
+    return emptyTurn(RETURN_GOODS_NOT_IMPLEMENTED);
+  }
+
+  const contextOrder = contextualOrderNumber(userText, history);
+  const withContext = contextOrder && !parseOrderNumberQuery(userText) ? `${userText}\n${contextOrder}` : userText;
+
+  if (isRepayDebtText(userText)) {
+    const resolved = await resolveRepayDebt(db, withContext, actor);
+    return { content: resolved.content, draft: null, transfer: null, cancel: null, transferManage: null, op: resolved.op };
+  }
+
+  if (isFulfillText(userText)) {
+    const resolved = await resolveFulfillPreorder(db, withContext, actor);
+    return { content: resolved.content, draft: null, transfer: null, cancel: null, transferManage: null, op: resolved.op };
+  }
+
+  if (isRemitText(userText)) {
+    const resolved = await resolveRemittance(db, userText, actor);
+    return { content: resolved.content, draft: null, transfer: null, cancel: null, transferManage: null, op: resolved.op };
   }
 
   const transferIntent = parseTransferIntent(userText);
@@ -100,16 +168,45 @@ export async function generateAssistantTurn(
       preview: resolved.preview.preview,
       idempotency_key: randomUUID(),
     };
-    return { content: resolved.content, draft: null, transfer, cancel: null, transferManage: null };
+    return { content: resolved.content, draft: null, transfer, cancel: null, transferManage: null, op: null };
+  }
+
+  if (isPhoneFollowUpMessage(userText)) {
+    return emptyTurn(
+      'Нет активного черновика в этом диалоге, к которому можно привязать телефон. Укажите телефон в карточке заказа — в ИИ он не отправляется.'
+    );
+  }
+
+  if (isAmbiguousMoneyText(userText)) {
+    return emptyTurn(AMBIGUOUS_MONEY_MESSAGE);
+  }
+
+  if (isUnsupportedChatOperation(userText) && !isRepayDebtText(userText)) {
+    return emptyTurn(isReturnGoodsText(userText) ? RETURN_GOODS_NOT_IMPLEMENTED : UNSUPPORTED_CHAT_OPERATIONS_MESSAGE);
   }
 
   const lineItems = parseInvoiceItemLines(userText);
-  if (looksLikeInvoice(userText) || hasInvoiceDraftSignals(userText)) {
+  if (
+    looksLikeInvoice(userText) ||
+    hasInvoiceDraftSignals(userText) ||
+    isIncompleteInvoiceWithoutItems(userText)
+  ) {
     const parsed = await parseInvoiceStructured(userText, Math.max(3000, remaining() - 8000));
+    if (isUnsupportedChatOperation(userText) || (parsed.intent === 'unsupported' && lineItems.length === 0)) {
+      return emptyTurn(
+        isReturnGoodsText(userText) ? RETURN_GOODS_NOT_IMPLEMENTED : UNSUPPORTED_CHAT_OPERATIONS_MESSAGE
+      );
+    }
+    if (lineItems.length === 0) parsed.items = [];
     if (lineItems.length > 0) parsed.intent = 'create_order';
     if (parsed.intent === 'create_order' || parsed.items.length > 0 || lineItems.length > 0) {
+      if (lineItems.length === 0 && parsed.items.length === 0) {
+        return emptyTurn(
+          'Накладная неполная: укажите товары и количество. Без позиций заказ не создаю и данные не выдумываю.'
+        );
+      }
       const phones = extractPhones(userText);
-      const resolved = await resolveInvoiceDraft(db, parsed, userText, phones);
+      const resolved = await resolveInvoiceDraft(db, parsed, userText, phones, actor.role);
       const draft: TurnDraft = {
         id: randomUUID(),
         status: resolved.can_confirm ? 'preview' : 'blocked',
@@ -121,10 +218,10 @@ export async function generateAssistantTurn(
         customer_phone: resolved.resolved.customer_phone || phones[0] || null,
         idempotency_key: randomUUID(),
       };
-      return { content: buildDraftChatMessage(resolved), draft, transfer: null, cancel: null, transferManage: null };
+      return { content: buildDraftChatMessage(resolved), draft, transfer: null, cancel: null, transferManage: null, op: null };
     }
   }
   if (remaining() < 2000) throw new Error('timed out');
   const content = await generateAssistantReply(db, history, userText);
-  return { content, draft: null, transfer: null, cancel: null, transferManage: null };
+  return emptyTurn(content);
 }

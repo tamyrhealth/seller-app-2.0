@@ -6,10 +6,9 @@ import NavAdmin from '@/components/NavAdmin';
 import TableScroll from '@/components/TableScroll';
 import { supabase } from '@/lib/supabaseClient';
 import {
-  getAccountingDate,
+  getOperationalSalesAt,
   getRecognizedAt,
-  isConfirmedInRange,
-  buildLocalDayRange,
+  isOperationalSalesInRange,
   buildRange,
   parseDateStr,
 } from '@/lib/accounting';
@@ -23,14 +22,21 @@ import { displayOrderNumber, parseOrderNumberQuery } from '@/lib/orderNumber';
 import { runExclusive } from '@/lib/exclusiveAsync';
 import { useAuth } from '@/lib/auth';
 import { readUserUi, writeUserUi } from '@/lib/uiStorage';
+import { clearFormDraft, formDraftKey, readFormDraft, writeFormDraft } from '@/lib/formDraftStorage';
 import {
   orderHistoryActionLabel,
   orderHistoryActorLabel,
   orderHistoryPaymentLabel,
   parseOrderHistoryItems,
 } from '@/lib/orderActionHistory';
-import { activitySumDisplay, readOrderIdFromSearch } from '@/lib/adminActivity';
+import { activitySumDisplay, readOrderIdFromSearch, replaceSearchParam } from '@/lib/adminActivity';
 import { orderCustomerDisplay } from '@/lib/orderCustomer';
+import DebtPaymentPanel from '@/components/DebtPaymentPanel';
+import PaymentRefundPanel from '@/components/PaymentRefundPanel';
+import { PreorderIssueLines } from '@/components/PreorderIssueLines';
+import type { StockReading } from '@/lib/preorderFulfillUi';
+import { recordDebtPayment, type OrderPaymentLedgerRow } from '@/lib/debtPayment';
+import { cancelConfirmMessage, paymentRefundStatus } from '@/lib/cancelOrderUi';
 
 function formatMoney(n: number) {
   return new Intl.NumberFormat('ru-KZ', { maximumFractionDigits: 0 }).format(n);
@@ -77,6 +83,20 @@ type SavedOrderFilters = {
   numberSearch: string;
 };
 
+function isCanceledOrderStatus(status: unknown) {
+  return /cancel(l?)ed/i.test(String(status ?? ''));
+}
+
+function matchesDebtStatusFilter(o: Order, filter: string) {
+  const isDebt = Boolean(o.is_debt) || o.payment_type === 'debt';
+  if (!isDebt) return false;
+  const needle = filter.trim();
+  if (!needle) return true;
+  if (needle === 'active') return o.debt_status === 'active' && !isCanceledOrderStatus(o.status);
+  if (needle === 'cancelled') return isCanceledOrderStatus(o.status);
+  return o.debt_status === needle;
+}
+
 export default function AdminOrdersPage() {
   const { t } = useTranslation();
   const { profile } = useAuth();
@@ -101,24 +121,28 @@ export default function AdminOrdersPage() {
   const [fulfillingId, setFulfillingId] = useState<string | null>(null);
   const [payingDebtId, setPayingDebtId] = useState<string | null>(null);
   const [debtPaymentMethod, setDebtPaymentMethod] = useState<string>('');
+  const [debtPayments, setDebtPayments] = useState<OrderPaymentLedgerRow[]>([]);
   const [numberSearch, setNumberSearch] = useState('');
   const [filtersReady, setFiltersReady] = useState(false);
 
   useEffect(() => {
     if (!profile?.id) return;
     const saved = readUserUi<SavedOrderFilters>(profile.id, 'admin-orders');
-    if (saved) {
-      setFilterCity(saved.filterCity || '');
-      setFilterSeller(saved.filterSeller || '');
-      setFilterStatus(saved.filterStatus || '');
-      if (saved.startDate) setStartDate(saved.startDate);
-      if (saved.endDate) setEndDate(saved.endDate);
-      if (saved.viewMode) setViewMode(saved.viewMode);
-      setFilterPreorderStatus(saved.filterPreorderStatus || '');
-      if (saved.filterDebtStatus) setFilterDebtStatus(saved.filterDebtStatus);
-      setNumberSearch(saved.numberSearch || '');
-    }
-    setFiltersReady(true);
+    const timer = window.setTimeout(() => {
+      if (saved) {
+        setFilterCity(saved.filterCity || '');
+        setFilterSeller(saved.filterSeller || '');
+        setFilterStatus(saved.filterStatus || '');
+        if (saved.startDate) setStartDate(saved.startDate);
+        if (saved.endDate) setEndDate(saved.endDate);
+        if (saved.viewMode) setViewMode(saved.viewMode);
+        setFilterPreorderStatus(saved.filterPreorderStatus || '');
+        if (saved.filterDebtStatus) setFilterDebtStatus(saved.filterDebtStatus);
+        setNumberSearch(saved.numberSearch || '');
+      }
+      setFiltersReady(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [profile?.id]);
 
   useEffect(() => {
@@ -158,26 +182,20 @@ export default function AdminOrdersPage() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [preorderColumnsMissing, setPreorderColumnsMissing] = useState(false);
   const [periodRevenue, setPeriodRevenue] = useState<number>(0);
+  const [preorderStock, setPreorderStock] = useState<Map<string, StockReading>>(new Map());
 
   function isPreorderColumnError(err: { message?: string } | null): boolean {
     const msg = String(err?.message ?? '');
     return msg.includes('is_preorder') || msg.includes('preorder_status') || msg.includes('does not exist');
   }
-  function isDebtColumnError(err: { message?: string } | null): boolean {
-    const msg = String(err?.message ?? '');
-    return msg.includes('is_debt') || msg.includes('debt_status') || msg.includes('does not exist');
-  }
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      console.log('SUPABASE_URL', process.env.NEXT_PUBLIC_SUPABASE_URL);
-    }
-  }, []);
-
   useEffect(() => {
     supabase.from('cities').select('*').then(({ data }) => setCities(data || []));
     supabase.from('profiles').select('*').eq('role', 'seller').then(({ data }) => setProfiles(data || []));
   }, []);
+
+  useEffect(() => {
+    setDebtPaymentMethod('');
+  }, [selectedId]);
 
   useEffect(() => {
     const syncFromUrl = () => {
@@ -189,16 +207,34 @@ export default function AdminOrdersPage() {
     return () => window.removeEventListener('popstate', syncFromUrl);
   }, []);
 
+  useEffect(() => {
+    if (!filtersReady || typeof window === 'undefined') return;
+    if (readOrderIdFromSearch(window.location.search)) return;
+    const savedId = readFormDraft<{ id?: string }>(orderOpenDraftKey)?.id?.trim();
+    if (!savedId) return;
+    openOrderDetail(savedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtersReady]);
+
+  const orderOpenDraftKey = formDraftKey({ userId: 'session', role: 'admin', form: 'orders-open' });
+
   function closeOrderDetail() {
     setSelectedId(null);
     setOrderDetail(null);
     setDetailError(null);
+    clearFormDraft(orderOpenDraftKey);
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
     if (!url.searchParams.has('id')) return;
     url.searchParams.delete('id');
     const qs = url.searchParams.toString();
     window.history.replaceState(window.history.state, '', `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`);
+  }
+
+  function openOrderDetail(id: string) {
+    setSelectedId(id);
+    writeFormDraft(orderOpenDraftKey, { id });
+    replaceSearchParam('id', id);
   }
 
   const fromParts = parseDateStr(startDate);
@@ -209,7 +245,6 @@ export default function AdminOrdersPage() {
   useEffect(() => {
     const range = buildRange(startDate, endDate);
     if (!range || dateRangeInvalid) {
-      setPeriodRevenue(0);
       return;
     }
     const fromISO = range.from.toISOString();
@@ -218,28 +253,31 @@ export default function AdminOrdersPage() {
       console.log('[admin/orders] period: fromStr=', startDate, 'toStr=', endDate, 'range.from=', fromISO, 'range.toNext=', toNextISO);
     }
     (async () => {
-      const baseSelect = 'id, created_at, total_sum, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method';
+      const baseSelect = 'id, created_at, sold_at, total_sum, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method';
+      // PostgREST builder is a deep generic; keep runtime filters, skip recursive typing.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const addFilters = (q: any) => {
         let r = q.select(baseSelect);
         if (filterCity?.trim()) r = r.eq('city_id', filterCity);
         if (filterSeller?.trim()) r = r.eq('seller_id', filterSeller);
         return r;
       };
-      const [createdRes, fulfilledRes, debtPaidRes] = await Promise.all([
+      const [createdRes, soldRes, fulfilledRes, debtPaidRes] = await Promise.all([
         addFilters(supabase.from('orders')).gte('created_at', fromISO).lt('created_at', toNextISO),
+        addFilters(supabase.from('orders')).gte('sold_at', fromISO).lt('sold_at', toNextISO),
         addFilters(supabase.from('orders')).gte('fulfilled_at', fromISO).lt('fulfilled_at', toNextISO),
         addFilters(supabase.from('orders')).gte('debt_paid_at', fromISO).lt('debt_paid_at', toNextISO),
       ]);
       const seen = new Set<string>();
       const allRows: Order[] = [];
-      for (const row of [...(createdRes.data || []), ...(fulfilledRes.data || []), ...(debtPaidRes.data || [])]) {
+      for (const row of [...(createdRes.data || []), ...(soldRes.data || []), ...(fulfilledRes.data || []), ...(debtPaidRes.data || [])]) {
         const o = row as Order;
         if (!seen.has(o.id)) {
           seen.add(o.id);
           allRows.push(o);
         }
       }
-      const confirmedOrders = allRows.filter((o) => isConfirmedInRange(o, range));
+      const confirmedOrders = allRows.filter((o) => isOperationalSalesInRange(o, range));
       const confirmedSum = confirmedOrders.reduce((s, o) => s + Number(o.total_sum ?? 0), 0);
 
       if (process.env.NODE_ENV !== 'production' && allRows.length > 0) {
@@ -261,18 +299,34 @@ export default function AdminOrdersPage() {
   }, [startDate, endDate, dateRangeInvalid, filterCity, filterSeller, refreshKey]);
 
   useEffect(() => {
-    if (!parseOrderNumberQuery(numberSearch) && (dateRangeInvalid || !fromParts || !toParts)) {
-      setOrders([]);
-      setLoading(false);
-      return;
-    }
-
+    if (!filtersReady) return;
+    let cancelled = false;
     async function load() {
+      if (!parseOrderNumberQuery(numberSearch) && (dateRangeInvalid || !fromParts || !toParts)) {
+        if (!cancelled) {
+          setOrders([]);
+          setLoading(false);
+        }
+        return;
+      }
       setLoading(true);
+      // PostgREST builder is a deep generic; keep runtime filters, skip recursive typing.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const applyFilters = (q: any) => {
         if (filterCity?.trim()) q = q.eq('city_id', filterCity);
         if (filterSeller?.trim()) q = q.eq('seller_id', filterSeller);
-        if (filterStatus?.trim()) q = q.eq('status', filterStatus);
+        if (viewMode === 'all' && filterStatus?.trim()) q = q.eq('status', filterStatus);
+        return q;
+      };
+
+      const applyDebtStatusQuery = (q: ReturnType<typeof applyFilters>) => {
+        if (filterDebtStatus?.trim() === 'active') {
+          return q.eq('debt_status', 'active').not('status', 'in', '(canceled,cancelled)');
+        }
+        if (filterDebtStatus?.trim() === 'cancelled') {
+          return q.in('status', ['canceled', 'cancelled']);
+        }
+        if (filterDebtStatus?.trim()) return q.eq('debt_status', filterDebtStatus);
         return q;
       };
 
@@ -283,10 +337,12 @@ export default function AdminOrdersPage() {
           q = q.eq('is_preorder', true);
           if (filterPreorderStatus?.trim()) q = q.eq('preorder_status', filterPreorderStatus);
         } else if (viewMode === 'debts') {
-          q = q.or('is_debt.eq.true,payment_type.eq.debt');
+          q = applyDebtStatusQuery(q.or('is_debt.eq.true,payment_type.eq.debt'));
         }
         const { data } = await q;
-        setOrders(((data || []) as Order[]));
+        if (cancelled) return;
+        const rows = (data || []) as Order[];
+        setOrders(viewMode === 'debts' ? rows.filter((o) => matchesDebtStatusFilter(o, filterDebtStatus)) : rows);
         setLoading(false);
         return;
       }
@@ -300,13 +356,23 @@ export default function AdminOrdersPage() {
       const toNextISO = toNext.toISOString();
 
       if (viewMode === 'all') {
-        const q = applyFilters(supabase.from('orders').select('*'))
-          .gte('created_at', fromISO)
-          .lt('created_at', toNextISO);
-        const { data } = await q;
-        const allRows = ((data || []) as Order[]).sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        const [createdRes, soldRes] = await Promise.all([
+          applyFilters(supabase.from('orders').select('*')).gte('created_at', fromISO).lt('created_at', toNextISO),
+          applyFilters(supabase.from('orders').select('*')).gte('sold_at', fromISO).lt('sold_at', toNextISO),
+        ]);
+        const seen = new Set<string>();
+        const allRows: Order[] = [];
+        for (const row of [...((createdRes.data || []) as Order[]), ...((soldRes.data || []) as Order[])]) {
+          if (!seen.has(row.id)) {
+            seen.add(row.id);
+            allRows.push(row);
+          }
+        }
+        allRows.sort(
+          (a, b) =>
+            new Date(b.sold_at || b.created_at).getTime() - new Date(a.sold_at || a.created_at).getTime()
         );
+        if (cancelled) return;
         setOrders(allRows);
         setPreorderColumnsMissing(false);
       } else if (viewMode === 'preorders') {
@@ -319,6 +385,7 @@ export default function AdminOrdersPage() {
         q = applyFilters(q);
         if (filterPreorderStatus?.trim()) q = q.eq('preorder_status', filterPreorderStatus);
         const { data, error: queryError } = await q;
+        if (cancelled) return;
         if (queryError && isPreorderColumnError(queryError)) {
           setPreorderColumnsMissing(true);
           setOrders([]);
@@ -336,37 +403,43 @@ export default function AdminOrdersPage() {
           .or('is_debt.eq.true,payment_type.eq.debt')
           .gte('created_at', fromISO)
           .lt('created_at', toNextISO);
-        q = applyFilters(q);
-        if (filterDebtStatus?.trim() === 'active') {
-          q = q.neq('status', 'canceled').eq('debt_status', 'active');
-        } else if (filterDebtStatus?.trim() === 'cancelled') {
-          q = q.eq('status', 'canceled');
-        } else if (filterDebtStatus?.trim()) {
-          q = q.eq('debt_status', filterDebtStatus);
-        }
+        q = applyDebtStatusQuery(applyFilters(q));
         const { data } = await q;
-        const list = ((data || []) as Order[]).sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
+        if (cancelled) return;
+        const list = ((data || []) as Order[])
+          .filter((o) => matchesDebtStatusFilter(o, filterDebtStatus))
+          .sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
         setOrders(list);
       }
 
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     }
 
     load();
-  }, [startDate, endDate, dateRangeInvalid, filterCity, filterSeller, filterStatus, viewMode, filterPreorderStatus, filterDebtStatus, refreshKey, numberSearch]);
+    return () => {
+      cancelled = true;
+    };
+    // fromParts/toParts are rebuilt each render from startDate/endDate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtersReady, startDate, endDate, dateRangeInvalid, filterCity, filterSeller, filterStatus, viewMode, filterPreorderStatus, filterDebtStatus, refreshKey, numberSearch]);
 
   useEffect(() => {
     if (!selectedId) {
-      setOrderDetail((prev) => (prev == null ? prev : null));
-      setOrderHistory((prev) => (prev.length === 0 ? prev : []));
-      setHistoryError((prev) => (prev == null ? prev : null));
-      setDetailError((prev) => (prev == null ? prev : null));
-      setDetailLoading((prev) => (prev === false ? prev : false));
-      return;
+      const timer = window.setTimeout(() => {
+        setOrderDetail((prev) => (prev == null ? prev : null));
+        setOrderHistory((prev) => (prev.length === 0 ? prev : []));
+        setHistoryError((prev) => (prev == null ? prev : null));
+        setDetailError((prev) => (prev == null ? prev : null));
+        setDetailLoading((prev) => (prev === false ? prev : false));
+        setDebtPayments((prev) => (prev.length === 0 ? prev : []));
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
     let cancelled = false;
+    const loadTimer = window.setTimeout(() => {
+    if (cancelled) return;
     setHistoryError(null);
     setDetailError(null);
     setDetailLoading(true);
@@ -389,7 +462,38 @@ export default function AdminOrdersPage() {
           return;
         }
         setDetailError(null);
-        setOrderDetail(data as Order);
+        const row = data as Order;
+        setOrderDetail(row);
+        const pids = (row.order_items || []).map((it) => it.product_id).filter(Boolean);
+        if (row.is_preorder && pids.length) {
+          supabase
+            .from('inventory')
+            .select('product_id, qty_on_hand, qty_reserved')
+            .eq('city_id', row.city_id)
+            .in('product_id', pids)
+            .then(({ data: inv }) => {
+              if (cancelled) return;
+              const map = new Map<string, StockReading>();
+              for (const r of inv || []) {
+                map.set(String(r.product_id), {
+                  onHand: Number(r.qty_on_hand || 0),
+                  reserved: Number(r.qty_reserved || 0),
+                });
+              }
+              setPreorderStock(map);
+            });
+        } else {
+          setPreorderStock(new Map());
+        }
+      });
+    supabase
+      .from('order_payments')
+      .select('id, order_id, paid_at, amount, method, kind, reverses_id')
+      .eq('order_id', selectedId)
+      .order('paid_at', { ascending: true })
+      .then(({ data }) => {
+        if (cancelled) return;
+        setDebtPayments((data as OrderPaymentLedgerRow[]) ?? []);
       });
     supabase
       .from('action_logs')
@@ -407,14 +511,23 @@ export default function AdminOrdersPage() {
         setHistoryError(null);
         setOrderHistory((data as typeof orderHistory) ?? []);
       });
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(loadTimer);
     };
   }, [selectedId, refreshKey]);
 
   async function handleCancel(orderId: string, reason?: string | null) {
     await runExclusive(`admin-cancel:${orderId}`, async () => {
     if (!(await ensureActive())) return;
+    const preview = await supabase.rpc('cancel_order_preview', { p_order_id: orderId });
+    if (preview.error) {
+      alert(preview.error.message);
+      return;
+    }
+    const msg = cancelConfirmMessage((preview.data || {}) as Parameters<typeof cancelConfirmMessage>[0], t);
+    if (!window.confirm(msg)) return;
     const { error } = await supabase.rpc('admin_cancel_order', {
       p_order_id: orderId,
       p_reason: reason ?? null,
@@ -482,6 +595,66 @@ export default function AdminOrdersPage() {
     });
   }
 
+  async function handleRecordDebtPay(orderId: string, amount: number, operationId: string): Promise<boolean> {
+    let ok = false;
+    await runExclusive(`debt-pay:${orderId}:${operationId}`, async () => {
+      if (!(await ensureActive())) return;
+      setPayingDebtId(orderId);
+      const method = (debtPaymentMethod?.trim() === 'kaspi'
+        ? 'kaspi'
+        : debtPaymentMethod?.trim() === 'transfer'
+          ? 'transfer'
+          : 'cash') as 'cash' | 'kaspi' | 'transfer';
+      const { data, error } = await recordDebtPayment(supabase, {
+        operationId,
+        orderId,
+        amount,
+        paymentMethod: method,
+      });
+      setPayingDebtId(null);
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      ok = true;
+      const remaining = Number(data?.remaining ?? 0);
+      const paid = remaining <= 0;
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                debt_status: paid ? ('paid' as const) : o.debt_status,
+                debt_paid_at: paid ? new Date().toISOString() : o.debt_paid_at,
+                payment_type: paid ? method : o.payment_type,
+              }
+            : o
+        )
+      );
+      if (orderDetail?.id === orderId) {
+        setOrderDetail((d) =>
+          d
+            ? {
+                ...d,
+                debt_status: paid ? 'paid' : d.debt_status,
+                debt_paid_at: paid ? new Date().toISOString() : d.debt_paid_at,
+                payment_type: paid ? method : d.payment_type,
+              }
+            : null
+        );
+      }
+      const { data: rows } = await supabase
+        .from('order_payments')
+        .select('id, order_id, paid_at, amount, method, kind, reverses_id')
+        .eq('order_id', orderId)
+        .order('paid_at', { ascending: true });
+      setDebtPayments((rows as OrderPaymentLedgerRow[]) ?? []);
+      setRefreshKey((k) => k + 1);
+    });
+    return ok;
+  }
+
+
   async function handleFulfillPreorder(orderId: string) {
     await runExclusive(`fulfill:${orderId}`, async () => {
     if (!(await ensureActive())) return;
@@ -489,7 +662,12 @@ export default function AdminOrdersPage() {
     const { error } = await supabase.rpc('fulfill_preorder', { p_order_id: orderId });
     setFulfillingId(null);
     if (error) {
-      alert(error.message?.includes('Insufficient') ? 'Недостаточно остатков на складе' : error.message);
+      const raw = error.message || '';
+      alert(
+        /Insufficient|inventory_qty_reserved_chk/i.test(raw)
+          ? 'Недостаточно остатков на складе'
+          : raw
+      );
       return;
     }
     const now = new Date().toISOString();
@@ -507,17 +685,22 @@ export default function AdminOrdersPage() {
   const sellerMap = new Map(profiles.map((p) => [p.id, p.display_name || p.id]));
 
   const orderStatusConfirmed = (o: Order) => String(o?.status ?? '').toLowerCase() === 'confirmed';
-  const orderStatusCanceled = (o: Order) => /cancel(l?)ed/i.test(String(o?.status ?? ''));
-  const confirmedTotal = periodRevenue;
+  const orderStatusCanceled = (o: Order) => isCanceledOrderStatus(o?.status);
+  const confirmedTotal = dateRangeInvalid ? 0 : periodRevenue;
 
   return (
     <Protected role="admin">
       <div className="min-h-screen bg-white">
         <NavAdmin />
-        <div className="p-4">
-          <h1 className="text-2xl font-bold mb-4 text-gray-900">{t('admin.orders')}</h1>
+        <div className="p-4 pb-8">
+          <h1 className="text-xl font-semibold mb-3 text-gray-900">{t('admin.orders')}</h1>
 
-          <div className="flex flex-wrap items-center gap-2 mb-4">
+          <div
+            className="flex flex-wrap items-center gap-2 mb-4 rounded-xl border border-[var(--app-border)] bg-white p-3"
+            data-orders-view={viewMode}
+            data-debt-filter={filterDebtStatus}
+            data-filters-ready={filtersReady ? '1' : '0'}
+          >
             <div className="flex rounded-lg border border-gray-300 overflow-hidden">
               <button
                 type="button"
@@ -621,6 +804,7 @@ export default function AdminOrdersPage() {
             )}
             {viewMode === 'debts' && (
               <select
+                data-debt-status-select
                 value={filterDebtStatus}
                 onChange={(e) => setFilterDebtStatus(e.target.value)}
                 className="px-3 py-2 border border-gray-300 rounded-lg text-gray-900 bg-white"
@@ -652,7 +836,7 @@ export default function AdminOrdersPage() {
             </p>
           )}
 
-          {!loading && orders.length > 0 && (
+          {process.env.NODE_ENV !== 'production' && !loading && orders.length > 0 && (
             <button
               type="button"
               onClick={() => {
@@ -669,6 +853,7 @@ export default function AdminOrdersPage() {
             </button>
           )}
 
+          {process.env.NODE_ENV !== 'production' && (
           <button
             type="button"
             onClick={async () => {
@@ -686,11 +871,58 @@ export default function AdminOrdersPage() {
           >
             {t('admin.diagnostic')}
           </button>
+          )}
 
           {loading ? (
             <p className="text-gray-900">{t('common.loading')}</p>
           ) : (
-            <TableScroll className="rounded-lg border border-gray-200" minWidth="40rem">
+            <>
+            <div className="md:hidden space-y-2">
+              {orders.length === 0 ? (
+                <p className="rounded-xl border border-[var(--app-border)] bg-white p-4 text-sm text-slate-500">{t('orders.noData')}</p>
+              ) : (
+                orders.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => openOrderDetail(o.id)}
+                    data-order-row
+                    data-is-debt={o.is_debt || o.payment_type === 'debt' ? '1' : '0'}
+                    data-debt-status={o.debt_status || ''}
+                    data-order-status={o.status || ''}
+                    className="w-full rounded-xl border border-[var(--app-border)] bg-white p-3 text-left shadow-sm"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-gray-900">{displayOrderNumber(o)}</span>
+                      <span className="shrink-0 tabular-nums font-semibold text-gray-900">{formatMoney(o.total_sum)} ₸</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {formatDate(String(getOperationalSalesAt(o) ?? o.created_at))} · {cityMap.get(o.city_id) || o.city_id}
+                    </p>
+                    <p className="mt-1 truncate text-sm text-gray-800">{sellerMap.get(o.seller_id) || o.seller_id}</p>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {orderStatusCanceled(o) ? (
+                        <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">{t('admin.cancelledShort')}</span>
+                      ) : (
+                        <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">{t('admin.confirmedShort')}</span>
+                      )}
+                      {o.is_preorder ? (
+                        <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                          {o.preorder_status === 'fulfilled' ? t('admin.fulfilledShort') : t('orders.preorder')}
+                        </span>
+                      ) : null}
+                      {o.is_debt ? (
+                        <span className="rounded bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-800">
+                          {o.debt_status === 'paid' ? t('admin.debtBadgePaidShort') : t('admin.debtBadgeShort')}
+                        </span>
+                      ) : null}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="hidden md:block">
+            <TableScroll className="rounded-lg border border-gray-200" minWidth="40rem" stickyFirst={viewMode === 'debts'}>
               <table className="w-full min-w-[640px] text-sm">
                 <thead className="bg-gray-100 text-gray-900">
                   <tr>
@@ -719,9 +951,16 @@ export default function AdminOrdersPage() {
                 </thead>
                 <tbody>
                   {orders.map((o) => (
-                    <tr key={o.id} className="border-t border-gray-200">
+                    <tr
+                      key={o.id}
+                      className="border-t border-gray-200"
+                      data-order-row
+                      data-is-debt={o.is_debt || o.payment_type === 'debt' ? '1' : '0'}
+                      data-debt-status={o.debt_status || ''}
+                      data-order-status={o.status || ''}
+                    >
                       <td className="p-2 whitespace-nowrap font-medium text-gray-900">{displayOrderNumber(o)}</td>
-                      <td className="p-2 whitespace-nowrap text-gray-900">{formatDate(String(getAccountingDate(o) ?? o.created_at))}</td>
+                      <td className="p-2 whitespace-nowrap text-gray-900">{formatDate(String(getOperationalSalesAt(o) ?? o.created_at))}</td>
                       <td className="p-2 whitespace-nowrap text-gray-900">{cityMap.get(o.city_id) || o.city_id}</td>
                       <td className="p-2 whitespace-nowrap text-gray-900">{sellerMap.get(o.seller_id) || o.seller_id}</td>
                       <td className="p-2 text-right whitespace-nowrap text-gray-900">{formatMoney(o.total_sum)} ₸</td>
@@ -736,7 +975,7 @@ export default function AdminOrdersPage() {
                             {o.preorder_status === 'fulfilled' && (
                               <span className="px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700 rounded">{t('admin.fulfilledShort')}</span>
                             )}
-                            {o.preorder_status === 'cancelled' && (
+                            {o.preorder_status === 'cancelled' && !orderStatusCanceled(o) && (
                               <span className="px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">{t('admin.cancelledShort')}</span>
                             )}
                           </td>
@@ -778,7 +1017,7 @@ export default function AdminOrdersPage() {
                       </td>
                       <td className="p-2">
                         <button
-                          onClick={() => setSelectedId(o.id)}
+                          onClick={() => openOrderDetail(o.id)}
                           className="text-blue-600 hover:underline"
                         >
                           {t('admin.details')}
@@ -789,6 +1028,8 @@ export default function AdminOrdersPage() {
                 </tbody>
               </table>
             </TableScroll>
+            </div>
+            </>
           )}
 
           {selectedId && !detailLoading && detailError && !orderDetail && (
@@ -816,11 +1057,12 @@ export default function AdminOrdersPage() {
 
           {orderDetail && (
             <div
-              className="fixed inset-0 bg-black/30 flex items-center justify-center p-4 z-50"
+              className="fixed inset-0 z-50 flex items-end bg-black/30 lg:items-stretch lg:justify-end"
               onClick={closeOrderDetail}
             >
               <div
-                className="bg-white rounded-xl p-6 max-w-md w-full max-h-[80vh] overflow-auto"
+                data-order-detail
+                className="max-h-[92vh] w-full overflow-auto rounded-t-2xl bg-white p-5 lg:h-full lg:max-h-none lg:max-w-lg lg:rounded-none lg:border-l lg:border-[var(--app-border)]"
                 onClick={(e) => e.stopPropagation()}
               >
                 <h2 className="font-bold mb-2 text-gray-900">{t('admin.orderId')} {displayOrderNumber(orderDetail)}</h2>
@@ -834,9 +1076,9 @@ export default function AdminOrdersPage() {
                     <span className="inline-block mb-2 px-2 py-1 text-sm font-bold bg-amber-100 text-amber-800 rounded mr-1">
                       {orderDetail.preorder_status === 'fulfilled' ? t('admin.preorderIssued') : t('orders.preorder')}
                     </span>
-                    {orderDetail.preorder_status !== 'fulfilled' && (
+                    {orderDetail.preorder_status === 'pending' && !orderStatusCanceled(orderDetail) && (
                       <span className="inline-block mb-2 px-2 py-1 text-sm font-medium bg-sky-100 text-sky-700 rounded mr-1">
-                        {orderDetail.preorder_status === 'pending' ? t('admin.pendingPickup') : t('admin.cancelledShort')}
+                        {t('admin.pendingPickup')}
                       </span>
                     )}
                   </>
@@ -916,7 +1158,7 @@ export default function AdminOrdersPage() {
                                 {t('admin.historyReason')}: {reason}
                               </p>
                             ) : null}
-                            {items.length > 0 ? (
+                            {items.length > 0 && /^(order_create|preorder_create|debt_create)$/.test(String(h.action || '')) ? (
                               <ul className="mt-1 space-y-0.5">
                                 {items.map((item, idx) => (
                                   <li key={`${h.id}-${idx}`}>
@@ -936,6 +1178,25 @@ export default function AdminOrdersPage() {
                     </ul>
                   )}
                 </div>
+                {orderDetail.is_preorder === true ? (
+                  <PreorderIssueLines
+                    items={orderDetail.order_items}
+                    stockByProduct={preorderStock}
+                    canceled={orderStatusCanceled(orderDetail)}
+                    issued={(orderDetail.preorder_status ?? '').toLowerCase() === 'fulfilled'}
+                    paymentLabel={(() => {
+                      const total = Number(orderDetail.total_sum || 0);
+                      const net = debtPayments.reduce((s, p) => {
+                        const a = Number(p.amount || 0);
+                        return p.kind === 'refund' || p.kind === 'reversal' ? s - a : s + a;
+                      }, 0);
+                      if (net >= total - 0.01 && total > 0) return t('preorder.paid');
+                      if (net > 0.01) return t('preorder.partialPaid');
+                      return t('preorder.unpaid');
+                    })()}
+                    t={t}
+                  />
+                ) : (
                 <div className="mt-2 space-y-1 text-gray-900">
                   {orderDetail.order_items?.map((item) => (
                     <div key={item.id} className="text-sm">
@@ -944,7 +1205,8 @@ export default function AdminOrdersPage() {
                     </div>
                   ))}
                 </div>
-                {orderDetail && orderDetail.is_preorder === true && orderStatusConfirmed(orderDetail) && (orderDetail.preorder_status ?? '').toLowerCase() === 'pending' && (
+                )}
+                {orderDetail && !orderStatusCanceled(orderDetail) && orderDetail.is_preorder === true && orderStatusConfirmed(orderDetail) && (orderDetail.preorder_status ?? '').toLowerCase() === 'pending' && (
                   <button
                     onClick={() => handleFulfillPreorder(orderDetail.id)}
                     disabled={fulfillingId === orderDetail.id}
@@ -953,29 +1215,34 @@ export default function AdminOrdersPage() {
                     {fulfillingId === orderDetail.id ? t('admin.processing') : t('admin.clientReceived')}
                   </button>
                 )}
-                {orderDetail?.is_debt && orderDetail?.debt_status === 'active' && (
-                  <>
-                    <div className="mt-3">
-                      <label className="block text-sm font-medium mb-1 text-gray-900">{t('admin.paymentMethodOnClose')}</label>
-                      <select
-                        value={debtPaymentMethod}
-                        onChange={(e) => setDebtPaymentMethod(e.target.value)}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
-                      >
-                        <option value="">—</option>
-                        <option value="cash">Наличные</option>
-                        <option value="kaspi">Kaspi</option>
-                        <option value="transfer">Перевод</option>
-                      </select>
-                    </div>
-                    <button
-                      onClick={() => handleMarkDebtPaid(orderDetail.id)}
-                      disabled={payingDebtId === orderDetail.id}
-                      className="mt-4 w-full py-2 bg-green-600 text-white rounded-lg disabled:opacity-50"
-                    >
-                      {payingDebtId === orderDetail.id ? t('admin.processing') : t('admin.paidShort')}
-                    </button>
-                  </>
+                {orderDetail?.is_debt && orderDetail?.debt_status === 'active' && !orderStatusCanceled(orderDetail) && (
+                  <DebtPaymentPanel
+                    totalSum={Number(orderDetail.total_sum || 0)}
+                    payments={debtPayments}
+                    method={debtPaymentMethod || 'cash'}
+                    onMethod={setDebtPaymentMethod}
+                    methods={[
+                      { value: 'cash', label: 'Наличные' },
+                      { value: 'kaspi', label: 'Kaspi' },
+                      { value: 'transfer', label: 'Перевод' },
+                    ]}
+                    paying={payingDebtId === orderDetail.id}
+                    onPay={(amount, operationId) => handleRecordDebtPay(orderDetail.id, amount, operationId)}
+                    persistEntity={orderDetail.id}
+                    allowFullClose
+                    onFullClose={() => void handleMarkDebtPaid(orderDetail.id)}
+                  />
+                )}
+                {orderDetail?.is_debt && orderDetail?.debt_status === 'paid' && debtPayments.length > 0 && (
+                  <DebtPaymentPanel
+                    totalSum={Number(orderDetail.total_sum || 0)}
+                    payments={debtPayments}
+                    method="cash"
+                    onMethod={() => {}}
+                    methods={[]}
+                    paying={false}
+                    onPay={async () => false}
+                  />
                 )}
                 {orderDetail && !orderStatusCanceled(orderDetail) && (
                   <button
@@ -985,6 +1252,12 @@ export default function AdminOrdersPage() {
                     {t('admin.cancelOrder')}
                   </button>
                 )}
+                {orderDetail ? (
+                  <p className="mt-3 text-sm text-gray-900">{paymentRefundStatus(debtPayments, t)}</p>
+                ) : null}
+                {debtPayments.length > 0 && orderDetail ? (
+                  <PaymentRefundPanel payments={debtPayments} viewOnly />
+                ) : null}
                 <button
                   onClick={closeOrderDetail}
                   className="mt-2 w-full py-2 bg-gray-300 rounded-lg hover:bg-gray-400"

@@ -17,7 +17,19 @@ export function transferStatusLabel(status: string): string {
   if (status === 'created') return 'Отправка';
   if (status === 'received_partial') return 'Получение';
   if (status === 'shortage') return 'Недостача';
+  if (status === 'return_remainder') return 'Возврат остатка отправителю';
   return status;
+}
+
+export function transferEventLabel(action: string, receivedQty = 0): string {
+  if (action === 'shortage' || action === 'write_off') return 'Недостача';
+  if (action === 'received' || action === 'receive') return 'Получение';
+  if (action === 'created' || action === 'send') return 'Отправка';
+  if (action === 'cancelled' || action === 'cancel') {
+    return receivedQty > 0 ? 'Возврат остатка отправителю' : 'Отмена перемещения';
+  }
+  if (action === 'return_remainder') return 'Возврат остатка отправителю';
+  return transferStatusLabel(action);
 }
 
 export function transferLineQtys(item: {

@@ -1,5 +1,6 @@
 import {
   getAccountingDate,
+  getEffectiveSaleAt,
   isConfirmedInRange,
   type OrderForAccounting,
 } from '@/lib/accounting';
@@ -8,7 +9,7 @@ import { normalizeCustomerPhone } from '@/lib/customerPhone';
 import { ymdInTz } from '@/lib/datetime';
 
 export const CUSTOMER_ORDER_SELECT =
-  'id, order_number, seller_id, total_sum, city_id, created_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_due_at, customer_name, customer_phone, customer_phone_canon, debt_customer_name, debt_customer_phone, order_items(product_id, qty, price, line_sum, is_gift, product_name_snapshot, product:products(name, unit))';
+  'id, order_number, seller_id, total_sum, city_id, created_at, sold_at, is_historical, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_due_at, customer_name, customer_phone, customer_phone_canon, debt_customer_name, debt_customer_phone, order_items(product_id, qty, price, line_sum, is_gift, product_name_snapshot, product:products(name, unit))';
 
 export type CustomerOrder = StatsOrder & {
   order_number?: string | null;
@@ -17,6 +18,7 @@ export type CustomerOrder = StatsOrder & {
   customer_phone_canon?: string | null;
   debt_customer_name?: string | null;
   debt_customer_phone?: string | null;
+  is_historical?: boolean | null;
 };
 
 export type CustomerProductRow = {
@@ -31,6 +33,7 @@ export type CustomerHistoryRow = {
   id: string;
   orderNumber: string | null;
   createdAt: string | null;
+  purchasedAt: string | null;
   recognizedAt: string | null;
   cityId: string | null;
   cityName: string;
@@ -40,6 +43,8 @@ export type CustomerHistoryRow = {
   unpaidDebt: boolean;
   isPreorder: boolean;
   isCanceled: boolean;
+  isHistorical: boolean;
+  inPeriod: boolean;
   revenue: number;
   totalSum: number;
 };
@@ -291,13 +296,19 @@ export function buildAdminCustomers(params: {
         (a, b) => b.revenue - a.revenue || b.qty - a.qty || a.name.localeCompare(b.name, 'ru')
       ),
       history: [...rows]
-        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+        .sort((a, b) => {
+          const ta = getEffectiveSaleAt(a)?.getTime() ?? 0;
+          const tb = getEffectiveSaleAt(b)?.getTime() ?? 0;
+          return tb - ta;
+        })
         .map((row) => {
           const recognized = getAccountingDate(row as OrderForAccounting);
+          const purchased = getEffectiveSaleAt(row);
           return {
             id: row.id || '',
             orderNumber: row.order_number || null,
             createdAt: row.created_at || null,
+            purchasedAt: purchased ? purchased.toISOString() : null,
             recognizedAt: recognized ? recognized.toISOString() : null,
             cityId: row.city_id || null,
             cityName: cityName(row.city_id),
@@ -307,6 +318,8 @@ export function buildAdminCustomers(params: {
             unpaidDebt: isUnpaidDebt(row),
             isPreorder: row.is_preorder === true,
             isCanceled: row.status === 'canceled',
+            isHistorical: row.is_historical === true,
+            inPeriod: isConfirmedInRange(row as OrderForAccounting, params.range),
             revenue: orderRecognizedRevenue(row),
             totalSum: money(row.total_sum),
           };
@@ -382,6 +395,22 @@ export function buildAdminCustomers(params: {
 export type CustomerInactiveFilter = 'all' | '30' | '60' | '90';
 export type CustomerSortKey = 'revenue' | 'orders' | 'last';
 
+function phoneSearchDigits(query: string): string {
+  const canon = normalizeCustomerPhone(query);
+  if (canon) return canon.replace(/\D/g, '');
+  return String(query || '').replace(/\D/g, '');
+}
+
+function phonesOverlap(stored: string, queryDigits: string): boolean {
+  if (!queryDigits) return true;
+  const hay = String(stored || '').replace(/\D/g, '');
+  if (!hay) return false;
+  if (hay.includes(queryDigits) || queryDigits.includes(hay)) return true;
+  const a = hay.slice(-10);
+  const b = queryDigits.slice(-10);
+  return a.length >= 10 && b.length >= 10 && a === b;
+}
+
 export function filterCustomerRows(
   customers: CustomerProfile[],
   opts: {
@@ -391,7 +420,7 @@ export function filterCustomerRows(
   }
 ): CustomerProfile[] {
   const nameQ = opts.nameQuery.trim().toLowerCase();
-  const phoneDigits = opts.phoneQuery.replace(/\D/g, '');
+  const phoneDigits = phoneSearchDigits(opts.phoneQuery);
   return customers.filter((c) => {
     if (opts.inactive === '30' && !c.inactive30) return false;
     if (opts.inactive === '60' && !c.inactive60) return false;
@@ -399,9 +428,82 @@ export function filterCustomerRows(
     if (nameQ && !c.names.some((n) => n.toLowerCase().includes(nameQ)) && !c.displayName.toLowerCase().includes(nameQ)) {
       return false;
     }
-    if (phoneDigits && !c.phone.replace(/\D/g, '').includes(phoneDigits)) return false;
+    if (phoneDigits && !phonesOverlap(c.phone, phoneDigits)) return false;
     return true;
   });
+}
+
+export function customerSearchActive(opts: { nameQuery: string; phoneQuery: string; inactive: CustomerInactiveFilter }): boolean {
+  return Boolean(opts.nameQuery.trim() || opts.phoneQuery.trim() || opts.inactive !== 'all');
+}
+
+/** Recompute period KPIs / rankings from an already filtered customer set. Empty search → zeros, not the unfiltered report. */
+export function reportFromCustomerSubset(
+  base: AdminCustomersReport,
+  subset: CustomerProfile[]
+): AdminCustomersReport {
+  const sorted = [...subset].sort(
+    (a, b) => b.periodRevenue - a.periodRevenue || b.lifetimeRecognizedCount - a.lifetimeRecognizedCount
+  );
+  const periodIdentifiedRevenue = sorted.reduce((s, c) => s + c.periodRevenue, 0);
+  const periodIdentifiedRecognizedCount = sorted.reduce((s, c) => s + c.periodRecognizedCount, 0);
+  const cityMap = new Map<string, CustomerCityRow>();
+  for (const profile of sorted) {
+    for (const city of profile.cities) {
+      const acc = cityMap.get(city.id) || {
+        cityId: city.id,
+        cityName: city.name,
+        customers: 0,
+        periodRevenue: 0,
+        periodOrders: 0,
+      };
+      acc.customers += 1;
+      cityMap.set(city.id, acc);
+    }
+    for (const row of profile.history) {
+      if (!row.inPeriod || row.isCanceled || !(row.revenue > 0)) continue;
+      const id = row.cityId || '';
+      if (!id) continue;
+      const acc = cityMap.get(id) || {
+        cityId: id,
+        cityName: row.cityName,
+        customers: 0,
+        periodRevenue: 0,
+        periodOrders: 0,
+      };
+      acc.periodRevenue += row.revenue;
+      acc.periodOrders += 1;
+      cityMap.set(id, acc);
+    }
+  }
+  return {
+    ...base,
+    uniqueCustomers: sorted.length,
+    newCustomers: sorted.filter((c) => c.isNewInPeriod).length,
+    repeatCustomers: sorted.filter((c) => c.isRepeat).length,
+    periodIdentifiedRevenue,
+    periodIdentifiedRecognizedCount,
+    averageCheck:
+      periodIdentifiedRecognizedCount > 0 ? periodIdentifiedRevenue / periodIdentifiedRecognizedCount : null,
+    unpaidDebtAmount: sorted.reduce((s, c) => s + c.unpaidDebtAmount, 0),
+    unpaidDebtOrders: sorted.reduce((s, c) => s + c.unpaidDebtOrders, 0),
+    inactive30: sorted.filter((c) => c.inactive30).length,
+    inactive60: sorted.filter((c) => c.inactive60).length,
+    inactive90: sorted.filter((c) => c.inactive90).length,
+    topByRevenue: sorted.filter((c) => c.periodRevenue > 0).slice(0, 10),
+    topByOrders: [...sorted]
+      .sort(
+        (a, b) =>
+          b.periodRecognizedCount - a.periodRecognizedCount || b.periodRevenue - a.periodRevenue
+      )
+      .filter((c) => c.periodRecognizedCount > 0)
+      .slice(0, 10),
+    byCity: [...cityMap.values()].sort((a, b) => b.periodRevenue - a.periodRevenue || b.customers - a.customers),
+    customers: sorted,
+    identifiedOrders: periodIdentifiedRecognizedCount,
+    unidentifiedOrders: 0,
+    coveragePct: sorted.length > 0 ? 100 : null,
+  };
 }
 
 export function sortCustomerRows(customers: CustomerProfile[], sort: CustomerSortKey): CustomerProfile[] {

@@ -415,7 +415,8 @@ export default function AssistantTransferDraftCard({
                   next[idx] = { ...next[idx], qty: e.target.value };
                   setLines(next);
                 }}
-                className="w-24 rounded border border-gray-300 px-2 py-1"
+                inputMode="decimal"
+                className="w-24 min-h-11 rounded border border-gray-300 px-2 py-1 text-base"
               />
             </div>
           ))}
@@ -434,9 +435,10 @@ export default function AssistantTransferDraftCard({
           {showConfirm ? (
             <button
               type="button"
+              data-assistant-confirm="transfer"
               disabled={busy}
               onClick={() => onConfirm(draft.id)}
-              className="px-3 py-1.5 rounded bg-green-600 text-white disabled:opacity-50"
+              className="min-h-11 px-3 py-2 rounded-lg bg-green-600 text-white disabled:opacity-50"
             >
               {confirming ? 'Повторить подтверждение' : 'Подтвердить отправку'}
             </button>
@@ -447,7 +449,7 @@ export default function AssistantTransferDraftCard({
                 type="button"
                 disabled={busy || saving}
                 onClick={() => void startEdit()}
-                className="px-3 py-1.5 rounded bg-gray-200 text-gray-900 disabled:opacity-50"
+                className="min-h-11 px-3 py-2 rounded-lg bg-gray-200 text-gray-900 disabled:opacity-50"
               >
                 Исправить
               </button>
@@ -455,7 +457,7 @@ export default function AssistantTransferDraftCard({
                 type="button"
                 disabled={busy}
                 onClick={() => onCancel(draft.id)}
-                className="px-3 py-1.5 rounded bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
+                className="min-h-11 px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
               >
                 Отменить черновик
               </button>
@@ -469,7 +471,7 @@ export default function AssistantTransferDraftCard({
             type="button"
             disabled={saving}
             onClick={() => void saveEdit()}
-            className="px-3 py-1.5 rounded bg-blue-600 text-white disabled:opacity-50"
+            className="min-h-11 px-3 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50"
           >
             Сохранить
           </button>
@@ -477,7 +479,7 @@ export default function AssistantTransferDraftCard({
             type="button"
             disabled={saving}
             onClick={() => setEditing(false)}
-            className="px-3 py-1.5 rounded bg-gray-200"
+            className="min-h-11 px-3 py-2 rounded-lg bg-gray-200"
           >
             Назад
           </button>

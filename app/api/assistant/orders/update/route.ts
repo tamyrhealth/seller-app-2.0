@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isAssistantRole } from '@/lib/roles';
 import { createServiceClient, createUserClient, readBearerToken } from '@/lib/assistant/supabaseServer';
 import { applyDraftEdit } from '@/lib/assistant/resolveOrder';
+import { normalizeCustomerPhone } from '@/lib/customerPhone';
 import type { PaymentType } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
     pickup_date?: string;
     items?: { product_id?: string; qty?: number; is_gift?: boolean; raw_name?: string; price?: unknown; line_sum?: unknown }[];
     total_sum?: unknown;
+    customer_name?: string;
+    customer_phone?: string;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -50,6 +53,7 @@ export async function POST(req: Request) {
       qty: Number(row.qty),
       is_gift: row.is_gift === true,
       raw_name: typeof row.raw_name === 'string' ? row.raw_name.slice(0, 120) : '',
+      price: row.price == null || row.price === '' ? undefined : Number(row.price),
     }))
     .filter((row) => UUID_RE.test(row.product_id) || row.raw_name);
   if (!mapped.length) return jsonError(400, 'items', 'Добавьте товары из каталога.');
@@ -85,12 +89,31 @@ export async function POST(req: Request) {
     return jsonError(409, 'draft_not_editable', 'Этот черновик уже нельзя изменить.', false);
   }
 
+  const prevResolved =
+    draft.resolved && typeof draft.resolved === 'object' && !Array.isArray(draft.resolved)
+      ? (draft.resolved as { customer_name?: string | null; customer_phone?: string | null })
+      : {};
+  const customerName =
+    typeof body.customer_name === 'string'
+      ? body.customer_name.trim().slice(0, 80) || null
+      : prevResolved.customer_name || null;
+  const typedPhone = typeof body.customer_phone === 'string' ? body.customer_phone : '';
+  const customerPhone =
+    normalizeCustomerPhone(typedPhone) ||
+    normalizeCustomerPhone(typeof draft.customer_phone === 'string' ? draft.customer_phone : '') ||
+    normalizeCustomerPhone(prevResolved.customer_phone || '') ||
+    null;
+  if (body.is_debt === true && typedPhone.trim() && !normalizeCustomerPhone(typedPhone)) {
+    return jsonError(
+      400,
+      'invalid_phone',
+      'Телефон должен быть казахстанским мобильным: 8XXXXXXXXXX, 7XXXXXXXXXX или +7XXXXXXXXXX.',
+      false
+    );
+  }
+
   let result;
   try {
-    const prevResolved =
-      draft.resolved && typeof draft.resolved === 'object' && !Array.isArray(draft.resolved)
-        ? (draft.resolved as { customer_name?: string | null; customer_phone?: string | null })
-        : {};
     result = await applyDraftEdit(
       userDb,
       {
@@ -103,13 +126,11 @@ export async function POST(req: Request) {
         invoice_time: typeof body.invoice_time === 'string' ? body.invoice_time : null,
         pickup_date: typeof body.pickup_date === 'string' ? body.pickup_date : null,
         items: mapped,
-        customer_name: prevResolved.customer_name || null,
-        customer_phone:
-          (typeof draft.customer_phone === 'string' && draft.customer_phone) ||
-          prevResolved.customer_phone ||
-          null,
+        customer_name: customerName,
+        customer_phone: customerPhone,
+        actorRole: typeof profile.role === 'string' ? profile.role : null,
       },
-      typeof draft.customer_phone === 'string' ? draft.customer_phone : null
+      customerPhone
     );
   } catch (err) {
     return jsonError(500, 'resolve_failed', err instanceof Error ? err.message : 'resolve_failed', true);
@@ -122,17 +143,23 @@ export async function POST(req: Request) {
     return jsonError(503, 'missing_service_role', 'Сервер без ключа для черновика.', true);
   }
 
-  const { error: saveErr } = await service.rpc('update_assistant_order_draft_content', {
-    p_id: draftId,
-    p_owner_id: user.id,
-    p_status: result.can_confirm ? 'preview' : 'blocked',
-    p_can_confirm: result.can_confirm,
-    p_warnings: result.warnings,
-    p_errors: result.errors,
-    p_resolved: result.resolved,
-    p_preview: result.preview,
-    p_customer_phone: null,
-  });
+  let saveErr: { message: string } | null = null;
+  try {
+    const saved = await service.rpc('update_assistant_order_draft_content', {
+      p_id: draftId,
+      p_owner_id: user.id,
+      p_status: result.can_confirm ? 'preview' : 'blocked',
+      p_can_confirm: result.can_confirm,
+      p_warnings: result.warnings,
+      p_errors: result.errors,
+      p_resolved: result.resolved,
+      p_preview: result.preview,
+      p_customer_phone: customerPhone,
+    });
+    saveErr = saved.error;
+  } catch (err) {
+    return jsonError(500, 'save_failed', err instanceof Error ? err.message : 'Не удалось сохранить черновик.', true);
+  }
   if (saveErr) {
     if (/update_assistant_order_draft_content|schema cache/i.test(saveErr.message)) {
       return jsonError(503, 'sql_missing', 'Сначала примените SQL обновления черновиков (5.2.2b).', true);
@@ -152,5 +179,7 @@ export async function POST(req: Request) {
     errors: result.errors,
     warnings: result.warnings,
     preview: result.preview,
+    customer_phone: customerPhone,
+    customer_name: customerName,
   });
 }

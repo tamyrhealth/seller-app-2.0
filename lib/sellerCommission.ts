@@ -1,11 +1,15 @@
 export const SELLER_TARIFF_PLANS_LIST = 'admin_seller_tariff_plans_list';
 export const SELLER_TARIFF_RATES_LIST = 'admin_seller_tariff_rates_list';
 export const SELLER_TARIFF_RATE_SET = 'admin_seller_tariff_rate_set';
+export const SELLER_TARIFF_RATE_INSERT_CLOSED = 'admin_seller_tariff_rate_insert_closed';
+export const SELLER_TARIFF_ASSIGN_INSERT_CLOSED = 'admin_seller_tariff_assign_insert_closed';
 export const SELLER_TARIFF_ASSIGNMENTS_LIST = 'admin_seller_tariff_assignments_list';
 export const SELLER_TARIFF_ASSIGN = 'admin_seller_tariff_assign';
 export const SELLER_RATE_OVERRIDES_LIST = 'admin_seller_rate_overrides_list';
 export const SELLER_RATE_OVERRIDE_SET = 'admin_seller_rate_override_set';
 export const SELLER_MISSING_ACCRUALS_LIST = 'admin_seller_missing_accruals_list';
+export const SELLER_MISSING_RATE_RESTORE_PREVIEW = 'admin_seller_missing_rate_restore_preview';
+export const SELLER_MISSING_RATE_RESTORE = 'admin_seller_missing_rate_restore';
 export const SELLER_UNACCRUED_ITEMS_LIST = 'admin_seller_unaccrued_items_list';
 export const SELLER_ACCRUAL_CONSISTENCY = 'admin_seller_accrual_consistency_summary';
 export const SELLER_ACCRUAL_RETRY_ITEM = 'admin_seller_accrual_retry_item';
@@ -131,6 +135,7 @@ export type AccrualConsistencySummary = {
 export type SellerLedgerEntry = {
   id: string;
   seller_id: string;
+  seller_name?: string | null;
   operation_id: string;
   entry_type: string;
   amount: number;
@@ -138,11 +143,66 @@ export type SellerLedgerEntry = {
   order_item_id: string | null;
   product_id: string | null;
   qty: number | null;
+  unit_rate_snapshot?: number | null;
+  missing_rate?: boolean;
   comment: string | null;
   accrued_at: string;
   created_at: string;
   actor_id: string | null;
+  actor_name?: string | null;
+  order_number?: string | null;
+  product_name?: string | null;
+  goods_issue_id?: string | null;
+  goods_issue_number?: string | null;
 };
+
+function optStr(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function optNum(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function asSellerLedgerEntry(payload: unknown): SellerLedgerEntry | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const row = payload as Record<string, unknown>;
+  if (typeof row.id !== 'string' || !row.id) return null;
+  if (typeof row.seller_id !== 'string' || !row.seller_id) return null;
+  return {
+    id: row.id,
+    seller_id: row.seller_id,
+    seller_name: optStr(row.seller_name),
+    operation_id: typeof row.operation_id === 'string' ? row.operation_id : '',
+    entry_type: typeof row.entry_type === 'string' ? row.entry_type : '',
+    amount: asFiniteNumber(row.amount),
+    order_id: optStr(row.order_id),
+    order_item_id: optStr(row.order_item_id),
+    product_id: optStr(row.product_id),
+    qty: optNum(row.qty),
+    unit_rate_snapshot: optNum(row.unit_rate_snapshot),
+    missing_rate: row.missing_rate === true,
+    comment: optStr(row.comment),
+    accrued_at: typeof row.accrued_at === 'string' ? row.accrued_at : '',
+    created_at: typeof row.created_at === 'string' ? row.created_at : '',
+    actor_id: optStr(row.actor_id),
+    actor_name: optStr(row.actor_name),
+    order_number: optStr(row.order_number),
+    product_name: optStr(row.product_name),
+    goods_issue_id: optStr(row.goods_issue_id),
+    goods_issue_number: optStr(row.goods_issue_number),
+  };
+}
+
+export function ledgerBasisLabel(row: SellerLedgerEntry): string | null {
+  if (row.order_number) return row.order_number;
+  if (row.product_name) return row.product_name;
+  if (row.goods_issue_number) return row.goods_issue_number;
+  if (row.comment) return row.comment;
+  return null;
+}
 
 export type ParsedTariffAmount =
   | { kind: 'empty' }

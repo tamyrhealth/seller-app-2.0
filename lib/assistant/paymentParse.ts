@@ -58,7 +58,7 @@ export function detectPayment(text: string): {
   const raw = String(text || '');
   const is_debt = /(в\s*долг|долг|қарыз|карыз|\bdebt\b)/i.test(raw);
   const is_preorder = /(предзаказ|алдын\s*ала|preorder)/i.test(raw);
-  const is_unpaid = hasAny(raw, [
+  const unpaidCue = hasAny(raw, [
     'не оплачено',
     'не оплачен',
     'неоплачено',
@@ -66,14 +66,27 @@ export function detectPayment(text: string): {
     'төленбеген',
     'толенбеген',
     'төленбеді',
+    'ещё не оплатила',
+    'еще не оплатила',
+    'ещё не оплатил',
+    'еще не оплатил',
     'unpaid',
   ]);
+  const contradiction =
+    /(нет[,.]?\s*(вроде\s+)?ещё\s+не\s+оплат|нет[,.]?\s*(вроде\s+)?еще\s+не\s+оплат|уточню\s+вечером|не\s+оплатила,\s*уточн)/i.test(
+      raw
+    );
   const paidWord =
-    !is_unpaid &&
+    !unpaidCue &&
+    !contradiction &&
     (hasAny(raw, ['төленген', 'толенген', 'оплачено', 'оплачена', 'оплачен', 'paid']) ||
       hasPhrase(raw, 'paid'));
-  const paid_unspecified = paidWord && !is_debt;
-  const paid_status: PaidStatus = is_debt ? 'debt' : is_unpaid ? 'unpaid' : paidWord ? 'paid' : null;
+  const is_unpaid = unpaidCue && !contradiction;
+  const paid_unspecified = paidWord && !is_debt && !contradiction;
+  const paid_status: PaidStatus = is_debt ? 'debt' : contradiction ? null : is_unpaid ? 'unpaid' : paidWord ? 'paid' : null;
+  if (contradiction) {
+    return { payment_type: null, is_debt: false, is_preorder, paid_unspecified: false, paid_status: null, ambiguous: true };
+  }
   if (is_debt) {
     return { payment_type: 'debt', is_debt, is_preorder, paid_unspecified: false, paid_status, ambiguous: false };
   }
@@ -81,7 +94,10 @@ export function detectPayment(text: string): {
   const found = new Set<Exclude<PaymentType, 'debt'>>();
   const kaspiQr = hasAny(raw, ['kaspi qr', 'каспи qr', 'каспи куар', 'kaspiqr', 'каспиqr']);
   const kaspiPay = hasAny(raw, ['kaspi pay', 'kaspi пэй', 'kaspi пей', 'каспи pay', 'каспи пэй', 'каспи пей']);
-  const kaspiWord = hasAny(raw, ['kaspi', 'каспи', 'каспий']);
+  const kaspiWord =
+    hasAny(raw, ['kaspi', 'каспи', 'каспий']) ||
+    /каспи(?:мен|ге|ден|дан|нің|ның|мен)?/iu.test(raw) ||
+    /kaspi\s*арқылы/iu.test(raw);
   const qrAlone = hasPhrase(raw, 'qr') || hasPhrase(raw, 'куар');
   if (kaspiQr || kaspiPay || kaspiWord || qrAlone) found.add('kaspi');
 
@@ -112,14 +128,19 @@ export function detectPayment(text: string): {
 
 export function parseLooseDate(raw: string): string | null {
   const t = raw.trim();
-  if (!t) return null;
+  if (!t || /скрыто|\[id\]|redacted/i.test(t)) return null;
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(t);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  const dmy = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(t);
+  const dmy = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/.exec(t);
   if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const year = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    return `${year}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
   }
   return null;
+}
+
+export function usableParsedDate(raw: string | null | undefined): string | null {
+  return parseLooseDate(String(raw || '').trim());
 }
 
 export function parseLooseTime(raw: string): string | null {
@@ -129,6 +150,17 @@ export function parseLooseTime(raw: string): string | null {
   const mm = Number(m[2]);
   if (hh > 23 || mm > 59) return null;
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+const INVOICE_DATE_TOKEN = /\d{1,2}[./-]\d{1,2}[./-]\d{4}/;
+const PICKUP_DATE_TOKEN = /(?:выдача|алып\s+кету|pickup)\s*:?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})/i;
+
+export function firstInvoiceDateInText(text: string): string | null {
+  return parseLooseDate(String(text || '').match(INVOICE_DATE_TOKEN)?.[0] || '');
+}
+
+export function pickupDateFromIssueText(text: string): string | null {
+  return parseLooseDate(String(text || '').match(PICKUP_DATE_TOKEN)?.[1] || '');
 }
 
 export function looksLikeInvoice(text: string): boolean {

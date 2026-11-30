@@ -32,6 +32,7 @@ import {
   type SimilarAck,
   type SimilarOrderMatch,
 } from '@/lib/similarOrders';
+import { almatyDateTimeLocalValue, isAlmatyBackdatedSale, parseAlmatyDateTimeLocal } from '@/lib/orderSoldAt';
 
 function formatMoney(n: number) {
   return new Intl.NumberFormat('ru-KZ', { maximumFractionDigits: 0 }).format(n);
@@ -42,6 +43,10 @@ function hasMoreThan3Decimals(n: number) {
   const dot = s.indexOf('.');
   if (dot === -1) return false;
   return s.slice(dot + 1).replace(/0+$/, '').length > 3;
+}
+
+function localDateTimeInputValue(d = new Date()) {
+  return almatyDateTimeLocalValue(d);
 }
 
 function qtyValidationError(qty: number, unit: string | null | undefined): string | null {
@@ -89,6 +94,8 @@ export default function AdminNewOrderPage() {
   const [debtCustomerName, setDebtCustomerName] = useState('');
   const [debtDueAt, setDebtDueAt] = useState('');
   const [debtNote, setDebtNote] = useState('');
+  const [soldAtLocal, setSoldAtLocal] = useState(localDateTimeInputValue);
+  const [pendingReview, setPendingReview] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const submitGate = useRef(false);
@@ -114,6 +121,7 @@ export default function AdminNewOrderPage() {
       debtCustomerName,
       debtDueAt,
       debtNote,
+      soldAtLocal,
     }),
     [
       selectedSellerId,
@@ -127,6 +135,7 @@ export default function AdminNewOrderPage() {
       debtCustomerName,
       debtDueAt,
       debtNote,
+      soldAtLocal,
     ]
   );
   useOrderFormDraft(profile?.id, 'staff-new-order', formDraft, (saved) => {
@@ -141,6 +150,7 @@ export default function AdminNewOrderPage() {
     setDebtCustomerName(saved.debtCustomerName || '');
     setDebtDueAt(saved.debtDueAt || '');
     setDebtNote(saved.debtNote || '');
+    if (saved.soldAtLocal) setSoldAtLocal(saved.soldAtLocal);
   });
 
   const filteredProducts = useMemo(() => {
@@ -319,7 +329,11 @@ export default function AdminNewOrderPage() {
 
   useEffect(() => {
     if (cart.length === 0 && profile?.id) {
-      releaseConfirmedOrderAttempt(profile.id);
+      try {
+        releaseConfirmedOrderAttempt(profile.id);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Нельзя подготовить ключ операции.');
+      }
     }
   }, [cart.length, profile?.id]);
 
@@ -334,6 +348,7 @@ export default function AdminNewOrderPage() {
     submitGate.current = true;
     setSubmitting(true);
     setError(null);
+    setPendingReview(null);
     try {
     if (!(await ensureActive())) {
       return;
@@ -377,6 +392,22 @@ export default function AdminNewOrderPage() {
       const debtNoteVal = isDebtToggle ? (debtNote ?? '').toString().trim() || null : null;
       const commentVal = isDebtToggle ? null : comment || null;
       const paymentVal = isDebtToggle ? 'debt' : paymentType || null;
+      const isAdminActor = profile.role === 'admin';
+      const soldAtDate = isAdminActor && soldAtLocal ? parseAlmatyDateTimeLocal(soldAtLocal) : new Date();
+      if (isAdminActor && Number.isNaN(soldAtDate.getTime())) {
+        setError('Укажите корректную дату и время продажи');
+        return;
+      }
+      if (isAdminActor && soldAtDate.getTime() > Date.now() + 2 * 60 * 1000) {
+        setError('Дата продажи не может быть в будущем');
+        return;
+      }
+      const isMissed = isAdminActor && isAlmatyBackdatedSale(soldAtDate);
+      if (isMissed && isPreorderToggle) {
+        setError('Пропущенный предзаказ задним числом недоступен');
+        return;
+      }
+      const soldAtIso = soldAtDate.toISOString();
 
       const payload: Record<string, unknown> = {
         seller_id: selectedSeller.id,
@@ -387,6 +418,9 @@ export default function AdminNewOrderPage() {
         is_preorder: isPreorderToggle && !isDebtToggle,
         pickup_date: isDebtToggle ? null : pickup,
       };
+      if (isMissed) {
+        payload.sold_at = soldAtIso;
+      }
 
       applyCustomerToConfirmPayload(payload, {
         isDebt: isDebtToggle,
@@ -411,6 +445,7 @@ export default function AdminNewOrderPage() {
         debtNote: debtNoteVal,
         customerName,
         customerPhone: phone || null,
+        soldAt: isMissed ? soldAtIso : null,
         items,
       });
       const composition = similarCompositionKey({
@@ -441,6 +476,36 @@ export default function AdminNewOrderPage() {
       setSimilarWarning([]);
       const orderId = await runConfirmOrderOnce(profile.id, fingerprint, async (idempotencyKey) => {
         payload.idempotency_key = idempotencyKey;
+        if (isMissed) {
+          const { data, error: rpcError } = await supabase.rpc('confirm_missed_order', {
+            payload,
+          });
+          if (rpcError) {
+            if (isSessionError(rpcError)) {
+              signOut(t('auth.sessionExpired'));
+              throw rpcError;
+            }
+            if (rpcError.message.includes('Idempotency key reused')) {
+              invalidateOrderIdempotencyKey(profile.id, idempotencyKey);
+            }
+            throw rpcError;
+          }
+          const row = data as { status?: string; order_id?: string; reason?: string; request_id?: string } | null;
+          if (!row) {
+            throw new Error(t('common.error'));
+          }
+          if (row.status === 'pending_review') {
+            throw Object.assign(new Error('PENDING_REVIEW'), {
+              pendingReview: true,
+              reason: row.reason,
+              requestId: row.request_id,
+            });
+          }
+          if (!row.order_id) {
+            throw new Error(t('common.error'));
+          }
+          return row.order_id;
+        }
         const { data, error: rpcError } = await supabase.rpc('confirm_order', {
           payload,
         });
@@ -471,12 +536,30 @@ export default function AdminNewOrderPage() {
       setDebtCustomerName('');
       setDebtDueAt('');
       setDebtNote('');
+      setSoldAtLocal(localDateTimeInputValue());
       clearOrderFormDraft(profile.id, 'staff-new-order');
       router.refresh();
       router.push(
         `${profile.role === 'manager' ? '/manager/orders' : '/admin/orders'}${orderId ? `?id=${orderId}` : ''}`
       );
     } catch (err) {
+      const pending = err as { pendingReview?: boolean; reason?: string; requestId?: string };
+      if (pending?.pendingReview) {
+        const reasonLabel =
+          pending.reason === 'later_wac_events'
+            ? 'после этой даты уже есть движения себестоимости (WAC). Автоматический пересчёт истории не выполняется.'
+            : pending.reason === 'closed_period'
+              ? 'дата продажи попадает в закрытый период.'
+              : pending.reason === 'sold_before_wac_opening'
+                ? 'дата продажи раньше открытия WAC.'
+                : pending.reason || 'требуется проверка';
+        setPendingReview(
+          `Заказ не проведён: ожидает проверки администратора (${reasonLabel})`
+        );
+        setCart([]);
+        setSoldAtLocal(localDateTimeInputValue());
+        return;
+      }
       const message = err instanceof Error ? err.message : t('common.error');
       if (!isSessionError(err as { message?: string })) {
         setError(message);
@@ -490,7 +573,7 @@ export default function AdminNewOrderPage() {
   return (
     <Protected role={['admin', 'manager']}>
       <div className="min-h-screen pb-24 md:pb-4 w-full max-w-full overflow-x-hidden bg-white">
-        {profile?.role === 'manager' ? <NavManager /> : null}
+        {profile?.role === 'manager' ? <NavManager /> : <NavAdmin />}
         <div className="p-3 sm:p-4 w-full max-w-full min-w-0">
           <div className="flex items-center gap-2 mb-3 sm:mb-4">
             <Link
@@ -504,6 +587,7 @@ export default function AdminNewOrderPage() {
           <h1 className="text-lg sm:text-2xl font-bold mb-3 sm:mb-4 text-gray-900">Новый заказ от имени продавца</h1>
 
           {error && <div className="mb-3 text-red-600 text-sm">{error}</div>}
+          {pendingReview && <div className="mb-3 text-amber-800 text-sm bg-amber-50 border border-amber-200 rounded-xl p-3">{pendingReview}</div>}
 
           <div className="mb-4">
             <label className="block text-sm font-medium mb-1 text-gray-900">Продавец</label>
@@ -687,6 +771,26 @@ export default function AdminNewOrderPage() {
 
           {cart.length > 0 && (
             <div className="space-y-3 sm:space-y-4 mb-4 pb-24 md:pb-0">
+              {profile?.role === 'admin' && orderType !== 'preorder' ? (
+                <div>
+                  <label className="block text-sm font-medium mb-1 text-gray-900">Дата и время продажи</label>
+                  <input
+                    type="datetime-local"
+                    value={soldAtLocal}
+                    onChange={(e) => setSoldAtLocal(e.target.value)}
+                    className="w-full max-w-full px-4 py-3 border border-gray-300 rounded-xl min-h-[48px] text-gray-900 bg-white"
+                  />
+                  {soldAtLocal && isAlmatyBackdatedSale(parseAlmatyDateTimeLocal(soldAtLocal)) ? (
+                    <p className="mt-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                      Прошедшая дата: заказ будет зарегистрирован сейчас, а продажа учтется на выбранную дату.
+                      Система проверит остатки на ту дату и не перепишет уже посчитанную себестоимость.
+                      Если после этой даты менялся WAC или период закрыт, заказ уйдёт администратору на проверку.
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-gray-500">По умолчанию — текущее время. Меняйте только для пропущенной продажи.</p>
+                  )}
+                </div>
+              ) : null}
               <div>
                 <label className="block text-sm font-medium mb-1 text-gray-900">{t('newOrder.orderType')}</label>
                 <div className="flex flex-wrap gap-2">
@@ -789,8 +893,10 @@ export default function AdminNewOrderPage() {
               </div>
               {orderType !== 'debt' && (
                 <div>
-                  <label className="block text-sm font-medium mb-1 text-gray-900">{t('newOrder.commentOptional')}</label>
+                  <label htmlFor="new-order-comment" className="block text-sm font-medium mb-1 text-gray-900">{t('newOrder.commentOptional')}</label>
                   <input
+                    id="new-order-comment"
+                    data-new-order-comment
                     type="text"
                     value={comment}
                     onChange={(e) => setComment(e.target.value)}
@@ -798,7 +904,7 @@ export default function AdminNewOrderPage() {
                   />
                 </div>
               )}
-              <div className="sticky bottom-20 left-0 right-0 z-30 bg-white border-t border-gray-200 py-3 -mx-3 px-3 md:static md:border-0 md:py-0 md:mx-0 space-y-2">
+              <div className="sticky bottom-0 left-0 right-0 z-30 bg-white border-t border-gray-200 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] -mx-3 px-3 md:static md:border-0 md:py-0 md:mx-0 md:pb-0 space-y-2">
                 {similarWarning.length > 0 ? (
                   <SimilarOrdersWarning
                     matches={similarWarning}
@@ -832,7 +938,6 @@ export default function AdminNewOrderPage() {
             </div>
           )}
         </div>
-        {profile?.role === 'admin' ? <NavAdmin /> : null}
       </div>
     </Protected>
   );

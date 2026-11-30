@@ -12,14 +12,11 @@
 
 # testing
 /coverage
+/tmp/
 
 # next.js
 /.next/
-/.next-check/
-/.next-block2-check/
-/.next-block42/
-/.next-block51/
-/.next-block42-check/
+/.next-*/
 /out/
 
 # production
@@ -39,6 +36,7 @@ yarn-error.log*
 .env*
 !.env.example
 !.env.staging.example
+!.env.test.example
 
 # vercel
 .vercel
@@ -50,3 +48,11 @@ next-env.d.ts
 # local schema dumps and DB backups (never commit)
 /supabase/staging/_generated/
 /supabase/prod/_generated/
+/supabase/test/_generated/
+/snapshots/
+*.dump
+
+# local junk / editor / tsc snapshots
+/System.Collections.Hashtable
+tsconfig*.bak*
+.vscode/

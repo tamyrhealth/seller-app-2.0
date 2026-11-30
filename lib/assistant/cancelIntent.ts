@@ -1,4 +1,5 @@
 import { parseOrderNumberQuery } from '@/lib/orderNumber';
+import { parseInvoiceItemLines } from '@/lib/assistant/invoiceLines';
 
 export type CancelIntent = {
   wantsCancel: boolean;
@@ -16,6 +17,10 @@ export function parseCancelIntent(text: string): CancelIntent | null {
   if (!raw || NEGATIVE.test(raw)) return null;
   if (/(перемещен\w*|отправк\w*|t\s*\d+)/i.test(raw) && !ORDER_WORD.test(raw)) return null;
   if (!CANCEL_VERB.test(raw)) return null;
+  const qtyLines = parseInvoiceItemLines(raw).filter((item) => !item.qty_missing && item.qty > 0);
+  if (qtyLines.length > 0 && !ORDER_WORD.test(raw) && !/(отмен\w*|cancel)\s*(заказ|тапсырыс|n\s*\d+)/i.test(raw)) {
+    return null;
+  }
   const numbered = raw.match(/n\s*\d+/i);
   const digitsAfter = raw.match(/(?:заказ|тапсырыс|order)\s*n?\s*(\d{1,8})/i);
   const bareDigits = raw.match(/\b(\d{1,8})\b/);

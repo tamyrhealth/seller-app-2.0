@@ -11,11 +11,13 @@ export function remarksPhrase(n: number): string {
 }
 
 export function buildDraftChatMessage(result: ResolveResult): string {
-  const n = result.errors.length + result.warnings.length;
+  const issues = [...result.errors, ...result.warnings];
+  const n = issues.length;
   if (n === 0) {
     return 'Накладная распознана. Проверьте карточку заказа.';
   }
-  const hints = draftChoiceHints([...result.errors, ...result.warnings]);
-  const extra = hints.length ? ` ${hints.join('. ')}.` : '';
-  return `Накладная распознана. Найдены ${remarksPhrase(n)}. Исправьте их в карточке заказа.${extra}`;
+  const listed = issues.map((issue) => `• ${issue.message}`).join('\n');
+  const hints = draftChoiceHints(issues);
+  const extra = hints.length ? `\n${hints.join('. ')}.` : '';
+  return `Накладная распознана. Найдены ${remarksPhrase(n)}:\n${listed}\nИсправьте их в карточке заказа.${extra}`;
 }

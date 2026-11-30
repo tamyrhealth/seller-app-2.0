@@ -71,7 +71,7 @@ function mergeById(batches: ForecastOrder[][]): ForecastOrder[] {
   return out;
 }
 
-/** Физический спрос: created_at + fulfilled_at. Без debt_paid_at. */
+/** Физический спрос: sold_at + created_at + fulfilled_at. Без debt_paid_at. */
 export async function fetchForecastOrders(range: { from: Date; toNext: Date }): Promise<{
   orders: ForecastOrder[];
   truncated: boolean;
@@ -79,7 +79,7 @@ export async function fetchForecastOrders(range: { from: Date; toNext: Date }): 
 }> {
   const fromISO = range.from.toISOString();
   const toNextISO = range.toNext.toISOString();
-  const run = (column: 'created_at' | 'fulfilled_at') =>
+  const run = (column: 'created_at' | 'sold_at' | 'fulfilled_at') =>
     fetchPaged((from, to) =>
       supabase
         .from('orders')
@@ -99,11 +99,16 @@ export async function fetchForecastOrders(range: { from: Date; toNext: Date }): 
       .order('id', { ascending: true })
       .range(from, to)
   );
-  const [created, fulfilled, pendingRows] = await Promise.all([run('created_at'), run('fulfilled_at'), pending]);
-  const err = created.error || fulfilled.error || pendingRows.error;
+  const [created, sold, fulfilled, pendingRows] = await Promise.all([
+    run('created_at'),
+    run('sold_at'),
+    run('fulfilled_at'),
+    pending,
+  ]);
+  const err = created.error || sold.error || fulfilled.error || pendingRows.error;
   return {
-    orders: mergeById([created.rows, fulfilled.rows, pendingRows.rows]),
-    truncated: created.truncated || fulfilled.truncated || pendingRows.truncated,
+    orders: mergeById([created.rows, sold.rows, fulfilled.rows, pendingRows.rows]),
+    truncated: created.truncated || sold.truncated || fulfilled.truncated || pendingRows.truncated,
     error: err,
   };
 }

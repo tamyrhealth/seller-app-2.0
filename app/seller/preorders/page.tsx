@@ -13,6 +13,8 @@ import { displayOrderNumber } from '@/lib/orderNumber';
 import { runExclusive } from '@/lib/exclusiveAsync';
 import { ORDER_ITEMS_PUBLIC_SELECT, type Order, type PreorderStatus } from '@/lib/types';
 import type { City } from '@/lib/types';
+import { PreorderIssueLines } from '@/components/PreorderIssueLines';
+import type { StockReading } from '@/lib/preorderFulfillUi';
 
 function formatMoney(n: number) {
   return new Intl.NumberFormat('ru-KZ', { maximumFractionDigits: 0 }).format(n);
@@ -41,6 +43,8 @@ export default function SellerPreordersPage() {
   const [fulfillingId, setFulfillingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preorderColumnsMissing, setPreorderColumnsMissing] = useState(false);
+  const [preorderStock, setPreorderStock] = useState<Map<string, StockReading>>(new Map());
+  const [payNet, setPayNet] = useState(0);
 
   function isPreorderColumnError(err: { message?: string } | null): boolean {
     const msg = String(err?.message ?? '');
@@ -97,12 +101,51 @@ export default function SellerPreordersPage() {
       setOrderDetail(null);
       return;
     }
+    let cancelled = false;
     supabase
       .from('orders')
       .select(`*, order_items(${ORDER_ITEMS_PUBLIC_SELECT})`)
       .eq('id', selectedId)
       .single()
-      .then(({ data }) => setOrderDetail(data as Order | null));
+      .then(({ data }) => {
+        if (cancelled) return;
+        const row = data as Order | null;
+        setOrderDetail(row);
+        const pids = (row?.order_items || []).map((it) => it.product_id).filter(Boolean);
+        if (row && pids.length) {
+          supabase
+            .from('inventory')
+            .select('product_id, qty_on_hand, qty_reserved')
+            .eq('city_id', row.city_id)
+            .in('product_id', pids)
+            .then(({ data: inv }) => {
+              if (cancelled) return;
+              const map = new Map<string, StockReading>();
+              for (const r of inv || []) {
+                map.set(String(r.product_id), {
+                  onHand: Number(r.qty_on_hand || 0),
+                  reserved: Number(r.qty_reserved || 0),
+                });
+              }
+              setPreorderStock(map);
+            });
+        } else setPreorderStock(new Map());
+      });
+    supabase
+      .from('order_payments')
+      .select('amount, kind')
+      .eq('order_id', selectedId)
+      .then(({ data }) => {
+        if (cancelled) return;
+        const net = (data || []).reduce((s: number, p: { amount?: number; kind?: string | null }) => {
+          const a = Number(p.amount || 0);
+          return p.kind === 'refund' || p.kind === 'reversal' ? s - a : s + a;
+        }, 0);
+        setPayNet(net);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedId]);
 
   async function handleFulfill(orderId: string) {
@@ -114,7 +157,11 @@ export default function SellerPreordersPage() {
     const { error: rpcError } = await supabase.rpc('fulfill_preorder', { p_order_id: orderId });
     setFulfillingId(null);
     if (rpcError) {
-      setError(rpcError.message?.includes('Insufficient') ? 'Недостаточно остатков на складе' : rpcError.message);
+      setError(
+        /Insufficient|inventory_qty_reserved_chk/i.test(rpcError.message || '')
+          ? 'Недостаточно остатков на складе'
+          : rpcError.message
+      );
       return;
     }
     const now = new Date().toISOString();
@@ -283,14 +330,20 @@ export default function SellerPreordersPage() {
                 <p className="text-sm">{t('common.amountLabel')}: {formatMoney(orderDetail.total_sum)} ₸</p>
                 <p className="text-sm">{t('preorders.planPickup')}: {orderDetail.pickup_date ? new Date(orderDetail.pickup_date).toLocaleDateString('ru-KZ') : '—'}</p>
                 {orderDetail.fulfilled_at && <p className="text-sm">{t('preorders.issuedAt')}: {formatDate(orderDetail.fulfilled_at)}</p>}
-                <div className="mt-2 space-y-1">
-                  {orderDetail.order_items?.map((item) => (
-                    <div key={item.id} className="text-sm">
-                      {item.product_name_snapshot} × {item.qty}
-                      {item.is_gift ? ` ${t('common.gift')}` : ` = ${formatMoney(item.line_sum ?? 0)} ₸`}
-                    </div>
-                  ))}
-                </div>
+                <PreorderIssueLines
+                  items={orderDetail.order_items}
+                  stockByProduct={preorderStock}
+                  issued={(orderDetail.preorder_status ?? '') === 'fulfilled'}
+                  canceled={(orderDetail.preorder_status ?? '') === 'cancelled'}
+                  paymentLabel={
+                    payNet >= Number(orderDetail.total_sum || 0) - 0.01 && Number(orderDetail.total_sum || 0) > 0
+                      ? t('preorder.paid')
+                      : payNet > 0.01
+                        ? t('preorder.partialPaid')
+                        : t('preorder.unpaid')
+                  }
+                  t={t}
+                />
                 {(orderDetail.preorder_status ?? '') === 'pending' && (
                   <button
                     onClick={() => handleFulfill(orderDetail.id)}

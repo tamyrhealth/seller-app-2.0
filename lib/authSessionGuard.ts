@@ -70,12 +70,18 @@ export function interpretAuthSessionGuard(input: {
   if (input.mode === 'claim') {
     if (!stored || stored === jwtSid) return 'allowed';
     const storedLive = input.storedLiveSession;
-    if (!storedLive || storedLive.id !== stored || isExpired(storedLive, nowMs)) {
+    const storedCreated = storedLive ? createdAtMs(storedLive) : NaN;
+    if (
+      !storedLive ||
+      storedLive.id !== stored ||
+      isExpired(storedLive, nowMs) ||
+      Number.isNaN(storedCreated) ||
+      storedCreated > nowMs
+    ) {
       return 'allowed';
     }
     const jwtCreated = createdAtMs(live);
-    const storedCreated = createdAtMs(storedLive);
-    if (Number.isNaN(jwtCreated) || Number.isNaN(storedCreated)) return 'denied';
+    if (Number.isNaN(jwtCreated)) return 'denied';
     if (jwtCreated > storedCreated) return 'allowed';
     return 'denied';
   }

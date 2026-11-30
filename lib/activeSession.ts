@@ -41,3 +41,12 @@ export async function revokeOtherAuthSessions(): Promise<void> {
     /* leftover access tokens are still rejected by assert after phase 2 */
   }
 }
+
+/** Clears the claimed row when this JWT still owns it. Does not steal another device's claim. */
+export async function releaseActiveAuthSession(): Promise<void> {
+  try {
+    await supabase.rpc('release_active_auth_session');
+  } catch {
+    /* sign-out continues even if the RPC is missing */
+  }
+}

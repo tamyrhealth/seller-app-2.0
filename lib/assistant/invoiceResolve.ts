@@ -2,15 +2,34 @@ import type { PaymentType } from '@/lib/types';
 import type { ParsedInvoice } from '@/lib/assistant/invoiceParse';
 import { resolveProductQuery, type CatalogProduct } from '@/lib/assistant/productAliases';
 import type { CityMatchRow, SellerMatchRow } from '@/lib/assistant/sellerCityMatch';
-import { parseInvoiceItemLines } from '@/lib/assistant/invoiceLines';
+import {
+  applyInvoiceLineCorrections,
+  itemLooksLikeLabeledCustomer,
+  parseInvoiceItemLines,
+  peelInvoiceHeaderCity,
+  retainInvoiceItemsWithQtyEvidence,
+} from '@/lib/assistant/invoiceLines';
+import { splitInvoiceLayout } from '@/lib/assistant/invoiceLayout';
 import type { ParsedInvoiceItem } from '@/lib/assistant/invoiceParse';
 import { resolveInvoiceSeller } from '@/lib/assistant/invoiceSeller';
 import {
   detectPayment,
   parseLooseDate,
   parseLooseTime,
+  firstInvoiceDateInText,
+  pickupDateFromIssueText,
   paymentLabel,
+  usableParsedDate,
 } from '@/lib/assistant/paymentParse';
+import { extractInvoiceSaleDates } from '@/lib/assistant/saleDateParse';
+import {
+  classifyConfirmedSaleYmd,
+  HISTORICAL_ADMIN_ONLY,
+  HISTORICAL_BONUS_WARNING,
+  HISTORICAL_COST_WARNING,
+  HISTORICAL_OPENING_BLOCK,
+  HISTORICAL_STOCK_WARNING,
+} from '@/lib/accountingCutover';
 import { extractInvoiceCustomer } from '@/lib/assistant/customerExtract';
 import { nameKey } from '@/lib/assistant/nameFold';
 import { qtyValidationError } from '@/lib/assistant/qty';
@@ -30,11 +49,17 @@ export function invoiceDateTime(parsed: ParsedInvoice, originalText: string): {
   invoice_date: string | null;
   invoice_time: string | null;
 } {
+  const preorder = parsed.is_preorder === true || detectPayment(originalText).is_preorder;
+  const extracted = extractInvoiceSaleDates(originalText, {
+    isPreorder: preorder,
+    pickupDate: parsed.pickup_date || null,
+  });
   const invoice_date =
-    parseLooseDate(parsed.pickup_date) ||
-    parseLooseDate(originalText.match(/\d{1,2}[./-]\d{1,2}[./-]\d{4}/)?.[0] || '') ||
-    parseLooseDate(parsed.pickup_date);
-  const invoice_time = parseLooseTime(parsed.pickup_time) || parseLooseTime(originalText);
+    parseLooseDate(parsed.invoice_date || '') ||
+    extracted.chosen ||
+    (preorder ? null : firstInvoiceDateInText(originalText));
+  const invoice_time =
+    parseLooseTime(parsed.invoice_time || '') || (preorder ? null : parseLooseTime(originalText));
   return { invoice_date, invoice_time };
 }
 
@@ -50,6 +75,9 @@ export function toDraftPreview(resolved: DraftResolved): DraftPreview {
       is_gift: i.is_gift,
       line_sum: i.line_sum,
       unresolved: i.unresolved || !i.product_id,
+      qty_missing: i.qty_missing,
+      qty_invalid: i.qty_invalid,
+      qty_assumed: i.qty_assumed,
       candidates: i.candidates,
     })),
     total_sum: total_ready ? resolved.total_sum : 0,
@@ -60,6 +88,7 @@ export function toDraftPreview(resolved: DraftResolved): DraftPreview {
     is_preorder: resolved.is_preorder,
     invoice_date: resolved.invoice_date,
     invoice_time: resolved.invoice_time,
+    is_historical: resolved.is_historical === true,
     pickup_date: resolved.pickup_date,
     customer_name: resolved.customer_name || null,
     customer_phone: resolved.customer_phone || null,
@@ -71,6 +100,9 @@ export type InvoiceCatalogs = {
   cities: CityMatchRow[];
   products: CatalogProduct[];
   stockByCityProduct: Map<string, number>;
+  cutoverAt?: string | null;
+  actorRole?: string | null;
+  openingLinkId?: string | null;
 };
 
 function stockKey(cityId: string, productId: string) {
@@ -90,6 +122,8 @@ function draftItemFromParsed(raw: ParsedInvoiceItem, products: CatalogProduct[])
   const chosen = matched.chosen;
   const unresolved = !chosen;
   const qtySafe = Number.isFinite(qty) ? qty : 0;
+  const qty_invalid = raw.qty_invalid === true;
+  const qty_missing = !qty_invalid && (raw.qty_missing === true || !(qtySafe > 0));
   const price = raw.is_gift ? 0 : unresolved ? 0 : Number(chosen?.price_retail || 0);
   return {
     raw_name: raw.name,
@@ -102,6 +136,8 @@ function draftItemFromParsed(raw: ParsedInvoiceItem, products: CatalogProduct[])
     stock: null,
     line_sum: unresolved ? 0 : qtySafe * price,
     unresolved,
+    qty_missing,
+    qty_invalid,
     candidates:
       !chosen && matched.candidates.length
         ? matched.candidates.slice(0, 5).map((p) => ({
@@ -120,12 +156,30 @@ function keepLineQtyWithSku(line: DraftItemResolved, sku: DraftItemResolved): Dr
     ...sku,
     raw_name: line.raw_name,
     qty: line.qty,
+    qty_missing: line.qty_missing,
+    qty_invalid: line.qty_invalid,
+    qty_assumed: line.qty_assumed,
     is_gift: line.is_gift,
     price,
     line_sum: resolved && !line.is_gift ? line.qty * price : 0,
     unresolved: !resolved,
     candidates: resolved ? undefined : sku.candidates || line.candidates,
     stock: null,
+  };
+}
+
+/** Unique SKU with no qty token → 1 шт. Never for 0 / negative / invalid / ambiguous. */
+export function applyAssumedDefaultQty(item: DraftItemResolved): DraftItemResolved {
+  if (item.qty_invalid) return item;
+  if (!item.qty_missing && item.qty > 0) return item;
+  if (item.unresolved || !item.product_id) return item;
+  const price = item.is_gift ? 0 : Number(item.price || 0);
+  return {
+    ...item,
+    qty: 1,
+    qty_missing: false,
+    qty_assumed: true,
+    line_sum: item.is_gift || item.unresolved ? 0 : price,
   };
 }
 
@@ -210,6 +264,23 @@ export function mergeLineAndLlmDraftItems(
 function collectItemMatchErrors(items: DraftItemResolved[]): DraftIssue[] {
   const errors: DraftIssue[] = [];
   for (const item of items) {
+    if (item.qty_invalid) {
+      errors.push(
+        issue(
+          'qty_invalid',
+          `Некорректное количество «${item.raw_name}». Укажите целое число больше нуля — ноль и отрицательные значения не принимаю.`
+        )
+      );
+      continue;
+    }
+    if (!item.qty_assumed && (item.qty_missing || !(item.qty > 0))) {
+      errors.push(issue('qty_missing', `Не указано количество: «${item.raw_name}». Не подтверждаю неполную накладную.`));
+      continue;
+    }
+    if (item.qty > 100000) {
+      errors.push(issue('qty_invalid', `Недопустимое количество «${item.raw_name}»: ${item.qty}.`));
+      continue;
+    }
     const qtyErr = item.product_id
       ? qtyValidationError(item.qty, item.unit)
       : qtyValidationError(item.qty, 'pcs');
@@ -233,7 +304,13 @@ export function resolveInvoiceFromCatalogs(
 ): ResolveResult {
   const errors: DraftIssue[] = [];
   const warnings: DraftIssue[] = [];
-  const keywords = detectPayment(`${originalText}\n${parsed.payment_raw}`);
+  const layout = splitInvoiceLayout(originalText);
+  const paySource = originalText
+    .split(/\n/)
+    .map((s) => s.trim())
+    .filter((line) => line && line !== layout.sellerLine && line !== layout.customerLine)
+    .join('\n');
+  const keywords = detectPayment(`${paySource}\n${parsed.payment_raw}`);
   const is_debt = parsed.is_debt === true || keywords.is_debt;
   const is_preorder = keywords.is_preorder && !is_debt;
   if ((parsed.is_debt || keywords.is_debt) && keywords.is_preorder) {
@@ -270,11 +347,31 @@ export function resolveInvoiceFromCatalogs(
   }
 
   const { invoice_date, invoice_time } = invoiceDateTime(parsed, originalText);
-  const pickup_date = is_preorder ? invoice_date || new Date().toISOString().slice(0, 10) : null;
+  const saleDates = extractInvoiceSaleDates(originalText, {
+    isPreorder: is_preorder,
+    pickupDate: parsed.pickup_date || pickupDateFromIssueText(originalText),
+  });
+  if (saleDates.ambiguous) {
+    errors.push(
+      issue(
+        'sale_date_ambiguous',
+        'В накладной несколько дат продажи. Укажите одну фактическую дату продажи в карточке.'
+      )
+    );
+  }
+  const pickup_date = is_preorder
+    ? usableParsedDate(parsed.pickup_date) || pickupDateFromIssueText(originalText)
+    : null;
+  if (is_preorder && !pickup_date) {
+    errors.push(issue('pickup_missing', 'Для предзаказа укажите дату выдачи в карточке.'));
+  }
+  const is_historical =
+    !is_preorder && classifyConfirmedSaleYmd(invoice_date, catalogs.cutoverAt || null) === 'historical';
 
+  const peeled = peelInvoiceHeaderCity(originalText);
   const placed = resolveInvoiceSeller(
-    parsed.seller_name,
-    parsed.city_name,
+    parsed.seller_name || peeled.sellerHint || '',
+    parsed.city_name || peeled.city,
     originalText,
     catalogs.sellers,
     catalogs.cities
@@ -288,13 +385,34 @@ export function resolveInvoiceFromCatalogs(
   const city_candidates = placed.city_candidates;
 
   const lineItems = parseInvoiceItemLines(originalText).map((raw) => draftItemFromParsed(raw, catalogs.products));
-  const llmItems = (parsed.items || []).map((raw) => draftItemFromParsed(raw, catalogs.products));
+  const llmItems = retainInvoiceItemsWithQtyEvidence(
+    applyInvoiceLineCorrections(
+      originalText,
+      (parsed.items || []).filter((raw) => !itemLooksLikeLabeledCustomer(raw.name, originalText))
+    ),
+    originalText
+  ).map((raw) => draftItemFromParsed(raw, catalogs.products));
   const merged = mergeLineAndLlmDraftItems(lineItems, llmItems);
-  const items = merged.items;
+  const hasQtyToken = merged.items.some(
+    (item) => item.qty_invalid === true || (item.qty_missing !== true && item.qty > 0)
+  );
+  const items = hasQtyToken
+    ? merged.items.map(applyAssumedDefaultQty)
+    : merged.items.filter(
+        (item) =>
+          item.qty_invalid === true ||
+          (item.qty_missing !== true && item.qty > 0) ||
+          item.unresolved
+      );
   if (items.length === 0) {
     errors.push(issue('items_missing', 'Товары не распознаны. Перечислите название и количество.'));
   }
   errors.push(...collectItemMatchErrors(items));
+  for (const item of items) {
+    if (!item.qty_assumed) continue;
+    const label = item.product_name || item.raw_name;
+    warnings.push(issue('qty_assumed', `«${label}»: Количество не указано — принято 1 шт.`));
+  }
   if (merged.mergeAmbiguous) {
     warnings.push(
       issue(
@@ -311,7 +429,7 @@ export function resolveInvoiceFromCatalogs(
       item.stock = catalogs.stockByCityProduct.get(stockKey(city_id, item.product_id)) ?? 0;
       need.set(item.product_id, (need.get(item.product_id) || 0) + item.qty);
     }
-    if (!is_preorder) {
+    if (!is_preorder && !is_historical) {
       for (const [pid, qty] of need) {
         const onHand = catalogs.stockByCityProduct.get(stockKey(city_id, pid)) ?? 0;
         const name = items.find((i) => i.product_id === pid)?.product_name || pid;
@@ -332,16 +450,29 @@ export function resolveInvoiceFromCatalogs(
   const extractedEarly = extractInvoiceCustomer(originalText, seller_name);
   const phone = extractedEarly.phone || phones[0] || '';
   if (is_debt && !phone) {
-    errors.push(issue('debt_phone', 'Для долга нужен телефон. Он не отправляется в ИИ, укажите его в накладной.'));
+    errors.push(
+      issue('debt_phone', 'Для долга нужен телефон клиента. Укажите его в карточке заказа — в ИИ он не отправляется.')
+    );
   }
 
-  if (invoice_date && !is_preorder) {
+  if (invoice_date && !is_preorder && !is_historical) {
     warnings.push(
       issue(
         'invoice_datetime_comment',
         'Дата и время накладной будут записаны в комментарий. Это не предзаказ. Время создания заказа — текущее.'
       )
     );
+  }
+  if (is_historical) {
+    warnings.push(issue('historical_order', HISTORICAL_STOCK_WARNING));
+    warnings.push(issue('historical_cost_unknown', HISTORICAL_COST_WARNING));
+    warnings.push(issue('historical_bonus_estimate', HISTORICAL_BONUS_WARNING));
+    if (is_debt && !catalogs.openingLinkId) {
+      errors.push(issue('historical_opening_obligation', HISTORICAL_OPENING_BLOCK));
+    }
+    if (catalogs.actorRole && catalogs.actorRole !== 'admin') {
+      errors.push(issue('historical_admin_only', HISTORICAL_ADMIN_ONLY));
+    }
   }
 
   const total_sum = items.reduce((s, i) => s + i.line_sum, 0);
@@ -374,6 +505,8 @@ export function resolveInvoiceFromCatalogs(
     pickup_date,
     invoice_date,
     invoice_time,
+    is_historical,
+    opening_link_id: catalogs.openingLinkId || null,
     comment,
     customer_name,
     customer_phone,
@@ -405,6 +538,8 @@ export function draftChoiceHints(issues: DraftIssue[]): string[] {
   if (codes.has('city_missing') || codes.has('city_not_found') || codes.has('city_ambiguous') || codes.has('seller_city_mismatch')) {
     hints.push('Проверьте город');
   }
+  if (codes.has('debt_phone')) hints.push('Укажите телефон клиента в карточке (в ИИ не отправляется)');
+  if (codes.has('pickup_missing')) hints.push('Укажите дату выдачи предзаказа');
   if (codes.has('payment_unspecified') || codes.has('payment_missing') || codes.has('payment_ambiguous')) {
     hints.push('Выберите Kaspi или наличные');
   }
@@ -412,6 +547,10 @@ export function draftChoiceHints(issues: DraftIssue[]): string[] {
     hints.push('Выберите точный товар (SKU)');
   }
   if (codes.has('product_not_found')) hints.push('Укажите товар из каталога');
+  if (codes.has('qty_missing') || codes.has('qty_invalid')) hints.push('Укажите количество');
   if (codes.has('insufficient_stock')) hints.push('Недостаточно остатка — уменьшите количество или оформите предзаказ');
+  if (codes.has('historical_admin_only')) hints.push('Исторический заказ подтверждает только администратор');
+  if (codes.has('sale_date_ambiguous')) hints.push('Укажите одну дату продажи');
+  if (codes.has('historical_opening_obligation')) hints.push('Исторический долг/предзаказ не проводится в этом этапе');
   return hints;
 }

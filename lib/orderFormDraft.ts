@@ -24,6 +24,7 @@ export type OrderFormDraft = {
   debtCustomerName: string;
   debtDueAt: string;
   debtNote: string;
+  soldAtLocal?: string;
 };
 
 export function emptyOrderFormDraft(): OrderFormDraft {
@@ -39,6 +40,7 @@ export function emptyOrderFormDraft(): OrderFormDraft {
     debtCustomerName: '',
     debtDueAt: '',
     debtNote: '',
+    soldAtLocal: '',
   };
 }
 

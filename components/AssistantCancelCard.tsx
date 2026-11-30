@@ -68,6 +68,14 @@ export default function AssistantCancelCard({ preview, state, readOnly, busy, on
         ))}
       </ul>
       <p className="mt-2 text-sm font-semibold">Итого: {money(preview.total_sum || 0)}</p>
+      {typeof preview.refund_amount === 'number' ? (
+        <p className="mt-1 text-sm">Возврат оплаты: {money(preview.refund_amount)} ₸ (автоматический refund, без банка)</p>
+      ) : null}
+      {typeof preview.bonus_reverse === 'number' ? (
+        <p className="mt-1 text-sm">Сторно бонуса: {money(preview.bonus_reverse)} ₸</p>
+      ) : null}
+      {preview.release_reserve ? <p className="mt-1 text-sm">Резерв будет снят</p> : null}
+      {preview.close_debt ? <p className="mt-1 text-sm">Задолженность будет закрыта</p> : null}
       <p className="mt-1 text-sm text-amber-900">{preview.stock_note}</p>
       {(preview.errors || []).map((e) => (
         <p key={e.code} className="mt-1 text-sm text-red-700">
@@ -82,9 +90,10 @@ export default function AssistantCancelCard({ preview, state, readOnly, busy, on
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <button
             type="button"
+            data-assistant-confirm="cancel"
             disabled={busy}
             onClick={onConfirm}
-            className="px-3 py-2 rounded-lg bg-red-600 text-white disabled:opacity-50"
+            className="min-h-11 px-3 py-2 rounded-lg bg-red-600 text-white disabled:opacity-50"
           >
             Подтвердить отмену
           </button>
@@ -92,7 +101,7 @@ export default function AssistantCancelCard({ preview, state, readOnly, busy, on
             type="button"
             disabled={busy}
             onClick={onDismiss}
-            className="px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
+            className="min-h-11 px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
           >
             Оставить заказ
           </button>

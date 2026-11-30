@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Session, User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabaseClient';
 import type { Profile } from '@/lib/types';
-import { claimActiveAuthSession, revokeOtherAuthSessions } from '@/lib/activeSession';
+import { claimActiveAuthSession, releaseActiveAuthSession, revokeOtherAuthSessions } from '@/lib/activeSession';
 import { clearAllUserUi } from '@/lib/uiStorage';
 
 const DEV = process.env.NODE_ENV === 'development';
@@ -150,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function signOut(msg?: string) {
     const uid = userRef.current?.id;
+    await releaseActiveAuthSession();
     await supabase.auth.signOut();
     clearAllUserUi(uid);
     applyProfile(null);

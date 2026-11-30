@@ -1,3 +1,5 @@
+import { createSecureUuid } from './secureUuid';
+
 const STORE_KEY = 'seller-app:order-idempotency:v3';
 const TAB_KEY = 'seller-app:order-idempotency-tab';
 const LEGACY_KEYS = ['seller-app:order-idempotency', 'seller-app:order-idempotency:v2'];
@@ -24,6 +26,7 @@ export type OrderIdempotencyInput = {
   debtNote: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
+  soldAt?: string | null;
   items: OrderIdempotencyItem[];
 };
 
@@ -74,6 +77,7 @@ export function buildClientOrderFingerprint(input: OrderIdempotencyInput): strin
     debt_customer_name: input.isDebt ? normText(input.debtCustomerName) : '',
     debt_due_at: input.isDebt ? normText(input.debtDueAt) : '',
     debt_note: input.isDebt ? normText(input.debtNote) : '',
+    sold_at: normText(input.soldAt),
     items,
   };
   if (!input.isDebt) {
@@ -100,7 +104,7 @@ function getTabId(): string {
   const session = storageOf('sessionStorage');
   const existing = session?.getItem(TAB_KEY);
   if (existing) return existing;
-  const id = crypto.randomUUID();
+  const id = createSecureUuid();
   session?.setItem(TAB_KEY, id);
   return id;
 }
@@ -178,7 +182,7 @@ export function getOrCreateOrderIdempotencyKey(userId: string, fingerprint: stri
     return shared.key;
   }
 
-  const key = crypto.randomUUID();
+  const key = createSecureUuid();
   writeTabOp({ key, fingerprint, userId, status: 'pending' });
   return key;
 }

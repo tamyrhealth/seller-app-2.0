@@ -6,6 +6,7 @@ import {
   kzOutlinePath,
   MAP_VB_H,
   MAP_VB_W,
+  projectKz,
   reduceMapClick,
   spiderfyOffsetsForOrigin,
   type MapGeoMarker,
@@ -14,6 +15,7 @@ import {
 } from '@/lib/adminMap';
 import { MAP_TRUCK_DURATION_SEC, transferRouteArc, type MapTransferGroup } from '@/lib/adminMapTransfers';
 import CollapsibleFilters from '@/components/CollapsibleFilters';
+import { KZ_GEO_CITIES } from '@/lib/kzCityCoords';
 
 type Lang = 'ru' | 'kz';
 
@@ -49,6 +51,10 @@ export default function AdminKazakhstanMap({
   showTransfers,
   onToggleWarehouses,
   onToggleTransfers,
+  overlayMode,
+  onOverlayMode,
+  cityFilter,
+  onCityFilter,
   lang,
   t,
 }: {
@@ -62,6 +68,10 @@ export default function AdminKazakhstanMap({
   showTransfers: boolean;
   onToggleWarehouses: (next: boolean) => void;
   onToggleTransfers: (next: boolean) => void;
+  overlayMode: 'active' | 'completed';
+  onOverlayMode: (next: 'active' | 'completed') => void;
+  cityFilter: string;
+  onCityFilter: (next: string) => void;
   lang: Lang;
   t: (key: string) => string;
 }) {
@@ -87,12 +97,31 @@ export default function AdminKazakhstanMap({
 
   const outline = useMemo(() => kzOutlinePath(), []);
   const byId = useMemo(() => new Map(markers.map((m) => [m.geoId, m])), [markers]);
+  const warehouseGeoIds = useMemo(() => new Set(markers.map((m) => m.geoId)), [markers]);
+  const visibleMarkers = useMemo(() => {
+    if (cityFilter === 'all' || cityFilter === 'warehouses') return markers;
+    return markers.filter((m) => m.geoId === cityFilter);
+  }, [markers, cityFilter]);
+  const visibleRoutes = useMemo(() => {
+    if (cityFilter === 'all' || cityFilter === 'warehouses') return routes;
+    return routes.filter((g) => g.from.geoId === cityFilter || g.to.geoId === cityFilter);
+  }, [routes, cityFilter]);
+  const refCities = useMemo(() => {
+    if (cityFilter !== 'all') return [];
+    return KZ_GEO_CITIES.filter((c) => !warehouseGeoIds.has(c.id)).map((c) => ({ city: c, pt: projectKz(c.lng, c.lat) }));
+  }, [cityFilter, warehouseGeoIds]);
   const expanded = selection.expandedGeoId ? byId.get(selection.expandedGeoId) || null : null;
   const offsets = expanded ? spiderfyOffsetsForOrigin(expanded.sellers.length, { x: expanded.x, y: expanded.y }) : [];
-  const localByGeo = useMemo(() => new Map(localGroups.map((g) => [g.from.geoId, g])), [localGroups]);
+  const localByGeo = useMemo(() => {
+    const source =
+      cityFilter === 'all' || cityFilter === 'warehouses'
+        ? localGroups
+        : localGroups.filter((g) => g.from.geoId === cityFilter);
+    return new Map(source.map((g) => [g.from.geoId, g]));
+  }, [localGroups, cityFilter]);
 
   const routeArcs = useMemo(() => {
-    return routes
+    return visibleRoutes
       .map((group) => {
         const from = group.from.geoId ? byId.get(group.from.geoId) : null;
         const to = group.to.geoId ? byId.get(group.to.geoId) : null;
@@ -102,7 +131,8 @@ export default function AdminKazakhstanMap({
         return { group, arc };
       })
       .filter((row): row is { group: MapTransferGroup; arc: NonNullable<ReturnType<typeof transferRouteArc>> } => !!row);
-  }, [routes, byId]);
+  }, [visibleRoutes, byId]);
+  const showTrucks = overlayMode === 'active';
 
   useEffect(() => {
     setSpiderOn(false);
@@ -322,6 +352,42 @@ export default function AdminKazakhstanMap({
               {t('map.layerAnimation')}
             </label>
             <p className="max-w-[11rem] px-1 pt-0.5 leading-snug text-slate-500">{t('map.animationHint')}</p>
+            <label className="mt-1 block px-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+              {t('map.filterCity')}
+            </label>
+            <select
+              className="mx-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-800"
+              value={cityFilter}
+              onChange={(e) => onCityFilter(e.target.value)}
+            >
+              <option value="all">{t('map.filterAllCities')}</option>
+              <option value="warehouses">{t('map.filterWarehouses')}</option>
+              {markers.map((m) => (
+                <option key={m.geoId} value={m.geoId}>
+                  {geoMarkerLabel(m, lang)}
+                </option>
+              ))}
+            </select>
+            <div className="mt-1 flex gap-1 px-1">
+              <button
+                type="button"
+                className={`flex-1 rounded-lg px-2 py-1 ${
+                  overlayMode === 'active' ? 'bg-sky-700 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
+                onClick={() => onOverlayMode('active')}
+              >
+                {t('map.filterActive')}
+              </button>
+              <button
+                type="button"
+                className={`flex-1 rounded-lg px-2 py-1 ${
+                  overlayMode === 'completed' ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
+                onClick={() => onOverlayMode('completed')}
+              >
+                {t('map.filterCompleted')}
+              </button>
+            </div>
           </div>
         </CollapsibleFilters>
       </div>
@@ -341,14 +407,29 @@ export default function AdminKazakhstanMap({
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
       >
-        <rect width={MAP_VB_W} height={MAP_VB_H} fill="#f8fafc" />
+        <defs>
+          <linearGradient id="kz-land" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#ecfdf5" />
+            <stop offset="100%" stopColor="#e0f2fe" />
+          </linearGradient>
+        </defs>
+        <rect width={MAP_VB_W} height={MAP_VB_H} fill="#eef2f7" />
         <g transform={`translate(${view.x} ${view.y}) scale(${view.scale})`}>
-          <path d={outline} fill="#dbeafe" stroke="#93c5fd" strokeWidth={1.4} strokeLinejoin="round" />
+          <path d={outline} fill="url(#kz-land)" stroke="#64748b" strokeWidth={2.1} strokeLinejoin="round" />
+          {cityFilter === 'all'
+            ? refCities.map(({ city, pt }) => (
+                <g key={`ref-${city.id}`} transform={`translate(${pt.x} ${pt.y})`} className="pointer-events-none">
+                  <circle r={2.4} fill="#94a3b8" opacity={0.55} />
+                </g>
+              ))
+            : null}
           {showTransfers
             ? routeArcs.map(({ group, arc }) => {
                 const selected = selection.selectedTransferGroupId === group.id;
                 const hovered = hoveredRouteId === group.id;
-                const stroke = selected ? '#1d4ed8' : hovered ? '#0f766e' : '#0369a1';
+                const muted = Boolean(selection.selectedTransferGroupId) && !selected;
+                const activeStroke = selected ? '#0f766e' : hovered ? '#0e7490' : '#0369a1';
+                const stroke = overlayMode === 'completed' ? (selected ? '#475569' : '#94a3b8') : activeStroke;
                 const pathId = routePathId(group.id);
                 const phase = truckPhaseSec(group.id);
                 return (
@@ -356,24 +437,34 @@ export default function AdminKazakhstanMap({
                     key={group.id}
                     data-map-hit="route"
                     className="cursor-pointer"
+                    opacity={muted ? 0.2 : 1}
                     onClick={(e) => clickTransfer(group.id, e)}
                     onPointerDown={(e) => e.stopPropagation()}
                     onMouseEnter={() => setHoveredRouteId(group.id)}
                     onMouseLeave={() => setHoveredRouteId((id) => (id === group.id ? null : id))}
                   >
+                    <title>{`${t('map.schematicRoute')}: ${group.documents.map((d) => d.transferNumber).join(', ')}`}</title>
                     <path d={arc.d} fill="none" stroke="transparent" strokeWidth={18} strokeLinecap="round" />
                     <path
                       id={pathId}
                       d={arc.d}
                       fill="none"
                       stroke={stroke}
-                      strokeWidth={selected ? 3.2 : 2.2}
+                      strokeWidth={selected ? 3.4 : 2.3}
                       strokeLinecap="round"
+                      strokeDasharray="8 6"
                     />
                     <g transform={`translate(${arc.ax} ${arc.ay}) rotate(${arc.angleDeg})`}>
                       <polygon points="0,0 -11,-4.5 -11,4.5" fill={stroke} />
                     </g>
-                    {group.documentCount > 1 ? (
+                    {(selected || group.documentCount > 1) && !muted ? (
+                      <g transform={`translate(${arc.bx} ${arc.by})`} className="pointer-events-none">
+                        <rect x={-46} y={-11} width={92} height={16} rx={4} fill="#fff" opacity={0.92} />
+                        <text y={1} textAnchor="middle" fill="#334155" fontSize={8} fontWeight={600}>
+                          {selected ? t('map.schematicRoute') : group.documentCount}
+                        </text>
+                      </g>
+                    ) : group.documentCount > 1 ? (
                       <g transform={`translate(${arc.bx} ${arc.by})`} className="pointer-events-none">
                         <circle r={9} fill="#fff" stroke={stroke} strokeWidth={1.6} />
                         <text y={3.2} textAnchor="middle" fill="#0f172a" fontSize={9} fontWeight={700}>
@@ -381,7 +472,7 @@ export default function AdminKazakhstanMap({
                         </text>
                       </g>
                     ) : null}
-                    {animateTrucks ? (
+                    {showTrucks && animateTrucks ? (
                       <g data-map-hit="truck">
                         <animateMotion
                           dur={`${MAP_TRUCK_DURATION_SEC}s`}
@@ -402,7 +493,7 @@ export default function AdminKazakhstanMap({
                         <circle r={11} fill="transparent" />
                         <TransferTruckIcon fill={stroke} />
                       </g>
-                    ) : (
+                    ) : showTrucks ? (
                       <g
                         data-map-hit="truck"
                         transform={`translate(${arc.mx} ${arc.my}) rotate(${arc.midAngleDeg})`}
@@ -410,12 +501,12 @@ export default function AdminKazakhstanMap({
                         <circle r={11} fill="transparent" />
                         <TransferTruckIcon fill={stroke} />
                       </g>
-                    )}
+                    ) : null}
                   </g>
                 );
               })
             : null}
-          {markers.map((marker) => {
+          {visibleMarkers.map((marker) => {
             const isOpen = showWarehouses && selection.expandedGeoId === marker.geoId && marker.sellers.length > 1;
             const selectedHere = marker.sellers.some((s) => s.cityId === selection.selectedCityId);
             const local = showTransfers ? localByGeo.get(marker.geoId) : undefined;
@@ -481,11 +572,12 @@ export default function AdminKazakhstanMap({
                     onPointerDown={(e) => e.stopPropagation()}
                   >
                     <circle r={22} fill="transparent" />
+                    <title>{geoMarkerLabel(marker, lang)}</title>
                     <circle
-                      r={isOpen ? 7 : 11}
-                      fill={selectedHere ? '#1d4ed8' : '#2563eb'}
+                      r={isOpen ? 7 : 10}
+                      fill={selectedHere ? '#0f766e' : marker.sellers.length > 1 ? '#0e7490' : '#155e75'}
                       stroke="#fff"
-                      strokeWidth={2.4}
+                      strokeWidth={2.6}
                       opacity={isOpen ? 0.55 : 1}
                     />
                     {marker.sellers.length > 1 && !isOpen ? (
@@ -552,7 +644,7 @@ export default function AdminKazakhstanMap({
           })}
         </g>
       </svg>
-      <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-3 z-10 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="absolute map-zoom-safe right-3 z-10 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
         <button
           type="button"
           className="px-3 py-2 text-lg text-slate-700 hover:bg-slate-50"

@@ -3,13 +3,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabaseClient';
-import { runExclusive } from '@/lib/exclusiveAsync';
+import { runExclusive, newClientOperationId } from '@/lib/exclusiveAsync';
 import { displayChatNumber } from '@/lib/chatNumber';
 import AssistantMarkdown from '@/components/AssistantMarkdown';
 import AssistantOrderDraftCard from '@/components/AssistantOrderDraftCard';
 import AssistantTransferDraftCard from '@/components/AssistantTransferDraftCard';
 import AssistantCancelCard from '@/components/AssistantCancelCard';
 import AssistantTransferManageCard from '@/components/AssistantTransferManageCard';
+import AssistantOpCard from '@/components/AssistantOpCard';
+import type { AssistantOpPreview } from '@/lib/assistant/opTypes';
 import type { AssistantDraftRow } from '@/lib/assistant/orderDraftTypes';
 import {
   displaySimilarOrderNumber,
@@ -48,7 +50,7 @@ type MsgRow = {
     kind?: string;
     draft_id?: string;
     state?: string;
-    preview?: CancelPreview | TransferManagePreview;
+    preview?: CancelPreview | TransferManagePreview | AssistantOpPreview;
     order_id?: string;
     order_number?: string;
     reuse?: 'open' | 'confirmed' | null;
@@ -97,11 +99,13 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     clientMessageId: string;
     forceNewInvoiceDraft?: boolean;
   } | null>(null);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [drafts, setDrafts] = useState<AssistantDraftRow[]>([]);
   const [similarByDraft, setSimilarByDraft] = useState<Record<string, SimilarOrderMatch[]>>({});
   const [transferDrafts, setTransferDrafts] = useState<AssistantTransferDraftRow[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const stickToBottomRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const [newlineOnEnter, setNewlineOnEnter] = useState(false);
@@ -131,11 +135,11 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     };
   }, []);
 
-  function isThreadNearBottom(el: HTMLElement) {
+  const isThreadNearBottom = useCallback((el: HTMLElement) => {
     return el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
-  }
+  }, []);
 
-  function scrollThreadToEnd() {
+  const scrollThreadToEnd = useCallback(() => {
     const el = threadRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
@@ -143,15 +147,43 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
       const again = threadRef.current;
       if (again) again.scrollTop = again.scrollHeight;
     });
-  }
+  }, []);
 
-  function syncJumpFromThread() {
+  const fitComposer = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const cap = Math.round((window.visualViewport?.height || window.innerHeight) * 0.32);
+    const next = Math.min(Math.max(el.scrollHeight, 44), Math.max(88, cap));
+    el.style.height = `${next}px`;
+  }, []);
+
+  const scrolledEditorRef = useRef<HTMLElement | null>(null);
+  const scrollThreadToDraftEditor = useCallback(() => {
+    if (document.documentElement.getAttribute('data-form-sheet') === '1') return true;
+    const el = threadRef.current;
+    if (!el) return false;
+    const target = el.querySelector('[data-draft-editor]');
+    if (!(target instanceof HTMLElement)) {
+      scrolledEditorRef.current = null;
+      return false;
+    }
+    if (scrolledEditorRef.current === target) return true;
+    const top = target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 8;
+    el.scrollTop = Math.max(0, top);
+    stickToBottomRef.current = false;
+    scrolledEditorRef.current = target;
+    setShowJump(true);
+    return true;
+  }, []);
+
+  const syncJumpFromThread = useCallback(() => {
     const el = threadRef.current;
     if (!el) return;
     const near = isThreadNearBottom(el);
     stickToBottomRef.current = near;
     setShowJump(!near && el.scrollHeight > el.clientHeight + 8);
-  }
+  }, [isThreadNearBottom]);
   const draftsByChatRef = useRef<Record<string, string>>({});
   const readOnly = audit;
   const sendingRef = useRef(false);
@@ -217,6 +249,97 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     writeUserUi(profile.id, 'assistant-ui', { openId, draftsByChat: draftsByChatRef.current });
   }, [audit, profile?.id, openId, draft]);
 
+  const reloadDrafts = useCallback(async (chatId: string) => {
+    const { data, error: err } = await supabase
+      .from('assistant_order_drafts')
+      .select(
+        'id, chat_id, owner_id, created_by, user_message_id, assistant_message_id, status, can_confirm, warnings, errors, preview, resolved, customer_phone, idempotency_key, order_id, order_number, confirmed_by, confirmed_at'
+      )
+      .eq('chat_id', chatId)
+      .order('created_at', { ascending: true });
+    if (err) {
+      if (!/assistant_order_drafts|schema cache/i.test(err.message)) setError(err.message);
+      else setDrafts([]);
+    } else {
+      setDrafts((data || []) as AssistantDraftRow[]);
+    }
+    const { data: transferData, error: transferErr } = await supabase
+      .from('assistant_stock_transfer_drafts')
+      .select(
+        'id, chat_id, owner_id, created_by, user_message_id, assistant_message_id, status, can_confirm, warnings, errors, preview, resolved, transfer_id, transfer_number'
+      )
+      .eq('chat_id', chatId)
+      .order('created_at', { ascending: true });
+    if (transferErr) {
+      if (!/assistant_stock_transfer_drafts|schema cache/i.test(transferErr.message)) setError(transferErr.message);
+      else setTransferDrafts([]);
+      return;
+    }
+    setTransferDrafts((transferData || []) as AssistantTransferDraftRow[]);
+  }, []);
+
+  const reloadMessages = useCallback(
+    async (chatId: string) => {
+      const { data, error: err } = await supabase
+        .from('assistant_messages')
+        .select('id, role, content, created_at, metadata')
+        .eq('chat_id', chatId)
+        .order('created_at', { ascending: true });
+      if (err) {
+        setError(err.message);
+        await reloadDrafts(chatId);
+        return;
+      }
+      const rows = (data || []) as MsgRow[];
+      const orderIds = [
+        ...new Set(
+          rows
+            .map((m) => cancelPreviewOf(m.metadata)?.order_id || '')
+            .filter((id): id is string => Boolean(id))
+        ),
+      ];
+      const live = new Map<string, { status: string | null; preorder_status: string | null }>();
+      if (orderIds.length > 0) {
+        const { data: orders } = await supabase
+          .from('orders')
+          .select('id, status, preorder_status')
+          .in('id', orderIds);
+        for (const row of orders || []) {
+          live.set(row.id as string, {
+            status: (row.status as string | null) || null,
+            preorder_status: (row.preorder_status as string | null) || null,
+          });
+        }
+      }
+      const canceledByHistory = new Set(
+        rows
+          .filter((m) => m.metadata?.source === 'assistant_cancel' && m.metadata.order_id)
+          .map((m) => m.metadata?.order_id as string)
+      );
+      setMessages(
+        rows.map((m) => {
+          const cancelPreview = cancelPreviewOf(m.metadata);
+          if (!cancelPreview) return m;
+          const liveRow = live.get(cancelPreview.order_id);
+          const historyCanceled = canceledByHistory.has(cancelPreview.order_id);
+          const state = resolveCancelCardState({
+            storedState: m.metadata?.state,
+            preview: cancelPreview,
+            liveStatus: historyCanceled ? 'canceled' : liveRow?.status,
+            livePreorderStatus: liveRow?.preorder_status,
+          });
+          const preview =
+            state === 'confirmed'
+              ? { ...cancelPreview, status: 'canceled', can_cancel: false }
+              : cancelPreview;
+          return { ...m, metadata: { ...m.metadata, state, preview } };
+        })
+      );
+      await reloadDrafts(chatId);
+    },
+    [reloadDrafts]
+  );
+
   useEffect(() => {
     if (!openId) {
       setMessages([]);
@@ -225,10 +348,14 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
       return;
     }
     stickToBottomRef.current = true;
+    setShowJump(false);
+    setMessages([]);
+    setDrafts([]);
+    setTransferDrafts([]);
     const savedDraft = draftsByChatRef.current[openId];
     if (savedDraft) setDraft(savedDraft);
     void reloadMessages(openId);
-  }, [openId]);
+  }, [openId, reloadMessages]);
 
   useEffect(() => {
     if (!openId) return;
@@ -241,18 +368,36 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
       setShowJump(false);
       return;
     }
+    if (scrollThreadToDraftEditor()) return;
     if (!stickToBottomRef.current) {
       syncJumpFromThread();
       return;
     }
     scrollThreadToEnd();
     setShowJump(false);
-  }, [messages, drafts, transferDrafts, waitingAi, openId]);
+  }, [
+    messages,
+    drafts,
+    transferDrafts,
+    waitingAi,
+    openId,
+    scrollThreadToEnd,
+    scrollThreadToDraftEditor,
+    syncJumpFromThread,
+  ]);
+
+  useLayoutEffect(() => {
+    fitComposer();
+  }, [draft, newlineOnEnter, fitComposer]);
 
   useEffect(() => {
     const el = threadRef.current;
     if (!el || !openId || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
+      if (el.querySelector('[data-draft-editor]')) {
+        syncJumpFromThread();
+        return;
+      }
       if (stickToBottomRef.current) scrollThreadToEnd();
       else syncJumpFromThread();
     });
@@ -260,7 +405,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     const inner = el.firstElementChild;
     if (inner instanceof HTMLElement) ro.observe(inner);
     return () => ro.disconnect();
-  }, [openId, messages.length, waitingAi]);
+  }, [openId, messages.length, waitingAi, scrollThreadToEnd, syncJumpFromThread]);
 
   async function createChat() {
     if (!profile?.id || busy || readOnly) return;
@@ -301,106 +446,18 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     else await loadChats();
   }
 
-  async function reloadDrafts(chatId: string) {
-    const { data, error: err } = await supabase
-      .from('assistant_order_drafts')
-      .select(
-        'id, chat_id, owner_id, created_by, user_message_id, assistant_message_id, status, can_confirm, warnings, errors, preview, resolved, customer_phone, idempotency_key, order_id, order_number, confirmed_by, confirmed_at'
-      )
-      .eq('chat_id', chatId)
-      .order('created_at', { ascending: true });
-    if (err) {
-      if (!/assistant_order_drafts|schema cache/i.test(err.message)) setError(err.message);
-      else setDrafts([]);
-    } else {
-      setDrafts((data || []) as AssistantDraftRow[]);
-    }
-    const { data: transferData, error: transferErr } = await supabase
-      .from('assistant_stock_transfer_drafts')
-      .select(
-        'id, chat_id, owner_id, created_by, user_message_id, assistant_message_id, status, can_confirm, warnings, errors, preview, resolved, transfer_id, transfer_number'
-      )
-      .eq('chat_id', chatId)
-      .order('created_at', { ascending: true });
-    if (transferErr) {
-      if (!/assistant_stock_transfer_drafts|schema cache/i.test(transferErr.message)) setError(transferErr.message);
-      else setTransferDrafts([]);
-      return;
-    }
-    setTransferDrafts((transferData || []) as AssistantTransferDraftRow[]);
-  }
-
-  async function reloadMessages(chatId: string) {
-    const { data, error: err } = await supabase
-      .from('assistant_messages')
-      .select('id, role, content, created_at, metadata')
-      .eq('chat_id', chatId)
-      .order('created_at', { ascending: true });
-    if (err) {
-      setError(err.message);
-      await reloadDrafts(chatId);
-      return;
-    }
-    const rows = (data || []) as MsgRow[];
-    const orderIds = [
-      ...new Set(
-        rows
-          .map((m) => cancelPreviewOf(m.metadata)?.order_id || '')
-          .filter((id): id is string => Boolean(id))
-      ),
-    ];
-    const live = new Map<string, { status: string | null; preorder_status: string | null }>();
-    if (orderIds.length > 0) {
-      const { data: orders } = await supabase
-        .from('orders')
-        .select('id, status, preorder_status')
-        .in('id', orderIds);
-      for (const row of orders || []) {
-        live.set(row.id as string, {
-          status: (row.status as string | null) || null,
-          preorder_status: (row.preorder_status as string | null) || null,
-        });
-      }
-    }
-    const canceledByHistory = new Set(
-      rows
-        .filter((m) => m.metadata?.source === 'assistant_cancel' && m.metadata.order_id)
-        .map((m) => m.metadata?.order_id as string)
-    );
-    setMessages(
-      rows.map((m) => {
-        const cancelPreview = cancelPreviewOf(m.metadata);
-        if (!cancelPreview) return m;
-        const liveRow = live.get(cancelPreview.order_id);
-        const historyCanceled = canceledByHistory.has(cancelPreview.order_id);
-        const state = resolveCancelCardState({
-          storedState: m.metadata?.state,
-          preview: cancelPreview,
-          liveStatus: historyCanceled ? 'canceled' : liveRow?.status,
-          livePreorderStatus: liveRow?.preorder_status,
-        });
-        const preview =
-          state === 'confirmed'
-            ? { ...cancelPreview, status: 'canceled', can_cancel: false }
-            : cancelPreview;
-        return { ...m, metadata: { ...m.metadata, state, preview } };
-      })
-    );
-    await reloadDrafts(chatId);
-  }
-
   async function requestAssistant(
     chatId: string,
     content: string,
     clientMessageId: string,
     forceNewInvoiceDraft = false
-  ) {
+  ): Promise<boolean> {
     const { data: sessionData } = await supabase.auth.getSession();
     const token = sessionData.session?.access_token;
     if (!token) {
       setError('Сессия истекла. Войдите снова.');
       setRetry({ content, clientMessageId, forceNewInvoiceDraft });
-      return;
+      return false;
     }
     const res = await fetch('/api/assistant/chat', {
       method: 'POST',
@@ -417,21 +474,26 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     });
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      code?: string;
       message?: string;
       retryable?: boolean;
     };
     await reloadMessages(chatId);
     await loadChats();
     if (!res.ok || payload.ok === false) {
-      setError(payload.message || 'Не удалось получить ответ ИИ.');
+      const reason = payload.message || 'Не удалось получить ответ ИИ.';
+      const code = payload.code ? ` (${payload.code})` : '';
+      setError(`${reason}${code}`);
       if (payload.retryable !== false) {
         setRetry({ content, clientMessageId, forceNewInvoiceDraft });
+      } else {
+        setRetry(null);
       }
-      else setRetry(null);
-      return;
+      return false;
     }
     setError('');
     setRetry(null);
+    return true;
   }
 
   async function assistantTransferAction(path: 'confirm' | 'cancel', draftId: string) {
@@ -472,6 +534,38 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
         if (first !== 'pending') return;
         await new Promise((resolve) => setTimeout(resolve, 2000));
         await assistantTransferAction('confirm', draftId);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Сеть недоступна.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function assistantOpAction(action: 'confirm' | 'dismiss', messageId: string) {
+    if (readOnly || busy || !openId) return;
+    setBusy(true);
+    try {
+      await runExclusive(`assistant-op:${action}:${messageId}`, async () => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token;
+        if (!token) {
+          setError('Сессия истекла. Войдите снова.');
+          return;
+        }
+        const res = await fetch('/api/assistant/ops/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ chatId: openId, messageId, action }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+        if (!res.ok || payload.ok === false) {
+          setError(payload.message || 'Не удалось выполнить операцию.');
+          return;
+        }
+        setError('');
+        await reloadMessages(openId);
+        await loadChats();
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Сеть недоступна.');
@@ -718,24 +812,35 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
     clientMessageId?: string;
     forceNewInvoiceDraft?: boolean;
   }) {
-    if (!openId || !profile?.id || readOnly || busy || sendingRef.current) return;
+    if (!openId || !profile?.id || readOnly) {
+      if (existing) setError('Откройте свой диалог и нажмите «Повторить» ещё раз.');
+      return;
+    }
+    if (busy || sendingRef.current) {
+      setError('Запрос к ИИ уже выполняется. Дождитесь ответа или ошибки, затем повторите.');
+      return;
+    }
     const content = (existing?.content || draft).trim();
     if (!content) return;
-    const clientMessageId = existing?.clientMessageId || crypto.randomUUID();
+    const clientMessageId = existing?.clientMessageId || newClientOperationId();
     sendingRef.current = true;
     stickToBottomRef.current = true;
     setShowJump(false);
     setBusy(true);
     setWaitingAi(true);
+    if (existing?.clientMessageId) setRetryAttempt((n) => n + 1);
+    else setRetryAttempt(0);
     setError('');
-    if (!existing) {
-      setDraft('');
-      if (openId) draftsByChatRef.current[openId] = '';
-    }
     try {
-      await runExclusive(`assistant-send:${openId}`, () =>
+      const accepted = await runExclusive(`assistant-send:${openId}`, () =>
         requestAssistant(openId, content, clientMessageId, existing?.forceNewInvoiceDraft === true)
       );
+      if (accepted) {
+        setDraft((current) => (current.trim() === content ? '' : current));
+        if (openId && (draftsByChatRef.current[openId] || '').trim() === content) {
+          draftsByChatRef.current[openId] = '';
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Сеть недоступна.');
       setRetry({ content, clientMessageId, forceNewInvoiceDraft: existing?.forceNewInvoiceDraft === true });
@@ -751,7 +856,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
   const openNumber = open ? displayChatNumber(open) : '';
 
   return (
-    <div className="h-full min-h-0 overflow-hidden flex flex-col md:grid md:h-full md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-3">
+    <div className="h-full min-h-0 overflow-hidden overflow-x-hidden flex flex-col md:grid md:h-full md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] md:gap-3">
       <div
         className={`min-h-0 overflow-hidden flex-col ${
           open ? 'hidden md:flex' : 'flex flex-1'
@@ -762,12 +867,15 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
             type="button"
             onClick={() => void createChat()}
             disabled={busy}
-            className="mb-2 shrink-0 w-full px-3 py-2 bg-green-600 text-white rounded-lg disabled:opacity-50"
+            className="mb-2 min-h-11 shrink-0 w-full px-3 py-2 bg-green-600 text-white rounded-lg disabled:opacity-50"
           >
             Новый диалог
           </button>
         )}
         {error && !open ? <p className="text-sm text-red-700 mb-2 shrink-0">{error}</p> : null}
+        {chats.length === 0 ? (
+          <p className="text-sm text-gray-600 px-1">Диалогов нет. Создайте новый — история сохранится.</p>
+        ) : null}
         <ul className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-1 pr-0.5">
           {chats.map((c) => {
             const num = displayChatNumber(c);
@@ -782,7 +890,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                     setOpenId(c.id);
                     setDraft(draftsByChatRef.current[c.id] || '');
                   }}
-                  className={`w-full text-left px-3 py-2 rounded-xl ${openId === c.id ? 'bg-blue-100' : 'bg-gray-100'}`}
+                  className={`w-full min-h-11 text-left px-3 py-2.5 rounded-xl ${openId === c.id ? 'bg-blue-100' : 'bg-gray-100'}`}
                 >
                   {num ? <span className="block text-xs font-mono text-gray-600">{num}</span> : null}
                   <span className="block font-medium text-gray-900 truncate">{c.title}</span>
@@ -802,7 +910,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
           <p className="m-4 text-sm text-gray-600">Выберите или создайте диалог. История хранится в базе.</p>
         ) : (
           <>
-            <div className="shrink-0 border-b border-gray-200 bg-white px-3 py-2 space-y-2">
+            <div className="app-chat-toolbar shrink-0 border-b border-gray-200 bg-white px-3 py-1.5 space-y-1.5">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -810,22 +918,27 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                     if (openId) draftsByChatRef.current[openId] = draft;
                     setOpenId(null);
                   }}
-                  className="md:hidden shrink-0 px-2 py-1 text-sm text-blue-700"
+                  className="md:hidden shrink-0 min-h-11 px-2 py-2 text-sm text-blue-700"
                 >
                   К диалогам
                 </button>
                 {openNumber ? <p className="text-xs font-mono text-gray-600 truncate">{openNumber}</p> : null}
               </div>
-              <div className="flex gap-2 min-w-0">
+              <div className="app-kbd-optional flex gap-2 min-w-0">
                 <input
                   value={rename}
                   onChange={(e) => setRename(e.target.value)}
                   disabled={readOnly}
-                  className="min-w-0 flex-1 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+                  className="min-w-0 flex-1 min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-base"
                 />
                 {!readOnly && (
-                  <button type="button" onClick={() => void saveTitle()} className="shrink-0 px-3 py-2 bg-gray-200 rounded-lg">
-                    Переименовать
+                  <button
+                    type="button"
+                    onClick={() => void saveTitle()}
+                    className="shrink-0 min-h-11 min-w-11 px-3 py-2 bg-gray-200 rounded-lg text-sm"
+                  >
+                    <span className="sm:hidden">OK</span>
+                    <span className="hidden sm:inline">Переименовать</span>
                   </button>
                 )}
               </div>
@@ -836,7 +949,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                 onScroll={() => syncJumpFromThread()}
                 className="h-full overflow-y-auto overflow-x-hidden px-3 py-3 overscroll-contain"
               >
-                <div className="flex min-h-full flex-col justify-end gap-3">
+                <div className="flex w-full min-w-0 flex-col gap-3">
                 {messages.length === 0 && !waitingAi ? (
                   <p className="text-sm text-gray-600">Сообщений нет</p>
                 ) : (
@@ -855,19 +968,30 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                       card ||
                         transferCard ||
                         m.metadata?.kind === 'cancel_preview' ||
-                        m.metadata?.kind === 'transfer_manage'
+                        m.metadata?.kind === 'transfer_manage' ||
+                        m.metadata?.kind === 'op_preview'
                     );
                     return (
-                      <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                      <div key={m.id} className={`flex min-w-0 ${mine ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`min-w-0 max-w-[min(100%,40rem)] rounded-2xl px-3 py-2.5 text-sm shadow-sm ${
+                          data-assistant-msg={m.role}
+                          className={`min-w-0 max-w-[min(100%,36rem)] overflow-x-hidden rounded-2xl px-3 py-2.5 text-sm shadow-sm ${
                             mine
-                              ? 'ml-10 bg-blue-600 text-white rounded-br-md'
-                              : `mr-10 bg-white text-gray-900 border border-gray-200 rounded-bl-md ${hasCard ? 'w-full' : ''}`
+                              ? 'ml-6 sm:ml-10 bg-blue-600 text-white rounded-br-md'
+                              : `mr-6 sm:mr-10 bg-white text-gray-900 border border-gray-200 rounded-bl-md ${hasCard ? 'w-full' : ''}`
                           }`}
                         >
                           {mine ? (
-                            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.content}</p>
+                            <>
+                              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.content}</p>
+                              <button
+                                type="button"
+                                className="mt-1 text-[11px] text-blue-100 underline-offset-2 hover:underline"
+                                onClick={() => void navigator.clipboard.writeText(m.content)}
+                              >
+                                Копировать
+                              </button>
+                            </>
                           ) : (
                             <div className="min-w-0">
                               <AssistantMarkdown content={m.content} />
@@ -939,6 +1063,18 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                             />
                             </div>
                           ) : null}
+                          {m.metadata?.kind === 'op_preview' && m.metadata.preview ? (
+                            <div className="mt-2 min-w-0">
+                            <AssistantOpCard
+                              preview={m.metadata.preview as AssistantOpPreview}
+                              state={m.metadata.state}
+                              readOnly={readOnly}
+                              busy={busy}
+                              onConfirm={() => void assistantOpAction('confirm', m.id)}
+                              onDismiss={() => void assistantOpAction('dismiss', m.id)}
+                            />
+                            </div>
+                          ) : null}
                           <p className={`mt-1.5 text-[11px] ${mine ? 'text-blue-100 text-right' : 'text-gray-500'}`}>
                             {formatMsgTime(m.created_at)}
                           </p>
@@ -949,7 +1085,7 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
                 )}
                 {waitingAi ? (
                   <div className="flex justify-start">
-                    <div className="mr-10 max-w-[min(100%,40rem)] rounded-2xl rounded-bl-md border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-600 shadow-sm">
+                    <div className="mr-6 sm:mr-10 max-w-[min(100%,36rem)] rounded-2xl rounded-bl-md border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-600 shadow-sm">
                       ИИ отвечает…
                     </div>
                   </div>
@@ -972,47 +1108,70 @@ export default function AssistantChats({ audit = false }: { audit?: boolean }) {
               ) : null}
             </div>
             {!readOnly && (
-              <div className="shrink-0 border-t border-gray-200 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-2 bg-white">
+              <div className="app-chat-composer shrink-0 border-t border-gray-200 px-3 pt-2 pb-safe-composer space-y-2 bg-white">
+                {busy ? (
+                  <p className="text-xs text-gray-500" aria-live="polite">
+                    {waitingAi
+                      ? retryAttempt > 0
+                        ? `Повтор ${retryAttempt}: ИИ обрабатывает запрос…`
+                        : 'Сообщение принято. ИИ обрабатывает запрос…'
+                      : 'Отправка…'}
+                  </p>
+                ) : null}
                 {error ? <p className="text-sm text-red-700">{error}</p> : null}
                 {retry ? (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void send(retry)}
-                    className="px-3 py-2 bg-amber-100 text-amber-950 rounded-lg text-sm disabled:opacity-50"
+                    className="min-h-11 px-3 py-2 bg-amber-100 text-amber-950 rounded-lg text-sm disabled:opacity-50"
                   >
                     Повторить запрос к ИИ
                   </button>
                 ) : null}
                 <div className="flex gap-2 items-end">
                   <textarea
+                    ref={composerRef}
+                    data-assistant-composer
                     value={draft}
                     onChange={(e) => {
-                      setDraft(e.target.value);
-                      if (openId) draftsByChatRef.current[openId] = e.target.value;
+                      const next = e.target.value;
+                      setDraft(next);
+                      if (openId) draftsByChatRef.current[openId] = next;
+                      if (next.split('\n').length >= 3) setNewlineOnEnter(true);
                     }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData.getData('text');
+                      if (pasted.split('\n').length >= 3) setNewlineOnEnter(true);
+                    }}
+                    onInput={fitComposer}
                     onKeyDown={(e) => {
                       if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
                       if (newlineOnEnter) return;
                       e.preventDefault();
                       void send();
                     }}
-                    rows={newlineOnEnter ? 4 : 2}
+                    rows={newlineOnEnter ? 3 : 2}
                     disabled={busy}
                     enterKeyHint={newlineOnEnter ? 'enter' : 'send'}
                     onFocus={() => {
-                      if (stickToBottomRef.current) scrollThreadToEnd();
+                      stickToBottomRef.current = true;
+                      scrollThreadToEnd();
+                      window.setTimeout(() => {
+                        fitComposer();
+                        scrollThreadToEnd();
+                      }, 300);
                     }}
-                    className={`min-w-0 flex-1 overflow-y-auto px-3 py-2.5 border border-gray-300 rounded-xl bg-white text-gray-900 resize-none text-base ${
-                      newlineOnEnter ? 'min-h-[6.5rem] max-h-[40vh]' : 'max-h-32'
-                    }`}
+                    className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto break-words px-3 py-2.5 border border-gray-300 rounded-xl bg-white text-gray-900 resize-none text-base leading-5"
                     placeholder="Сообщение"
                   />
                   <button
                     type="button"
+                    data-assistant-send
                     disabled={busy || !draft.trim()}
                     onClick={() => void send()}
                     aria-label="Отправить"
+                    aria-busy={busy}
                     className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full bg-blue-600 text-white disabled:opacity-50"
                   >
                     <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">

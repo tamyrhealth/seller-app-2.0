@@ -80,11 +80,17 @@ export type LineCostSource = 'historical' | 'estimated' | 'unknown';
 export function resolveLineUnitCost(opts: {
   snapshot: number | null | undefined;
   catalog: number | null;
+  allowCatalogEstimate?: boolean;
 }): { unit: number | null; source: LineCostSource } {
   if (opts.snapshot != null && Number.isFinite(opts.snapshot) && opts.snapshot >= 0) {
     return { unit: opts.snapshot, source: 'historical' };
   }
-  if (opts.catalog != null && Number.isFinite(opts.catalog) && opts.catalog >= 0) {
+  if (
+    opts.allowCatalogEstimate !== false &&
+    opts.catalog != null &&
+    Number.isFinite(opts.catalog) &&
+    opts.catalog >= 0
+  ) {
     return { unit: opts.catalog, source: 'estimated' };
   }
   return { unit: null, source: 'unknown' };

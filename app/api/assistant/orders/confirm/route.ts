@@ -11,6 +11,7 @@ import {
   similarMatchesAcknowledged,
   SIMILAR_SQL_HINT,
 } from '@/lib/similarOrders';
+import { normalizeCustomerPhone } from '@/lib/customerPhone';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -212,6 +213,13 @@ export async function POST(req: Request) {
   const recoveredFirst = await recoverCreatedOrder(userDb, service, user.id, draft, draft.order_id);
   if (recoveredFirst) return recoveredFirst;
 
+  if (draft.resolved?.is_debt === true) {
+    const debtPhone = normalizeCustomerPhone(draft.customer_phone || draft.resolved.customer_phone || '');
+    if (!debtPhone) {
+      return jsonError(400, 'debt_phone', 'Для долга нужен телефон клиента. Укажите его в карточке заказа.', false);
+    }
+  }
+
   const { data: beginRaw, error: beginErr } = await userDb.rpc('begin_assistant_order_confirm', {
     p_draft_id: draftId,
   });
@@ -234,7 +242,7 @@ export async function POST(req: Request) {
 
   let check;
   try {
-    check = await revalidateResolved(userDb, live.resolved, live.customer_phone);
+    check = await revalidateResolved(userDb, live.resolved, live.customer_phone, profile.role);
   } catch (err) {
     await service.rpc('fail_assistant_order_confirm', {
       p_id: draftId,
@@ -265,6 +273,10 @@ export async function POST(req: Request) {
     null;
 
   if (check.ok && check.payload && similarSeller && similarCity && similarItems.length > 0) {
+    const similarSaleDate =
+      check.payload?.is_historical === true && live.resolved?.invoice_date
+        ? String(live.resolved.invoice_date)
+        : undefined;
     const { data: similarRaw, error: similarErr } = await userDb.rpc('find_similar_orders', {
       p: {
         seller_id: similarSeller,
@@ -272,6 +284,7 @@ export async function POST(req: Request) {
         items: similarItems,
         customer_phone: similarPhone,
         exclude_idempotency_key: String(live.idempotency_key || ''),
+        ...(similarSaleDate ? { sale_date: similarSaleDate } : {}),
       },
     });
     if (similarErr) {
@@ -363,12 +376,21 @@ export async function POST(req: Request) {
     );
   }
 
-  const payload = {
+  const historical = check.payload.is_historical === true;
+  const payload: Record<string, unknown> = {
     ...check.payload,
     idempotency_key: String(live.idempotency_key),
   };
+  if (!historical) {
+    delete payload.is_historical;
+    delete payload.sold_at;
+  }
 
-  const rpcPromise = Promise.resolve(userDb.rpc('confirm_order', { payload }));
+  const rpcPromise = Promise.resolve(
+    historical
+      ? userDb.rpc('confirm_historical_order', { payload })
+      : userDb.rpc('confirm_order', { payload })
+  );
   void rpcPromise.catch(() => undefined);
   const raced = await Promise.race([
     rpcPromise.then((res) => ({ kind: 'ok' as const, res })),

@@ -11,9 +11,16 @@ import {
   sumConfirmedInRange,
   type OrderForAccounting,
 } from '@/lib/accounting';
+import { addDaysYmd } from '@/lib/datetime';
 import { allocateOrderLines, type StatsOrder } from '@/lib/adminStats';
 import type { ProductCostRow } from '@/lib/productCost';
 import { resolveLineUnitCost, snapshotForItem } from '@/lib/adminFinanceSnapshots';
+import {
+  emptyWacFinancePeriod,
+  wacIsActive,
+  type WacFinancePeriod,
+  type WacFinanceStatus,
+} from '@/lib/wacFinance';
 
 export const FINANCE_COSTS_RPC = 'admin_product_costs' as const;
 export const FINANCE_EXPENSES_LIST_RPC = 'admin_finance_expenses_list' as const;
@@ -33,6 +40,8 @@ export const FINANCE_EXPENSE_CATEGORIES = [
   'rent',
   'tax',
   'salary',
+  'comms',
+  'services',
   'seller_payout',
   'bonus',
   'other',
@@ -41,7 +50,7 @@ export const FINANCE_EXPENSE_CATEGORIES = [
 export type FinanceExpenseCategory = (typeof FINANCE_EXPENSE_CATEGORIES)[number];
 
 export const FINANCE_ORDER_SELECT =
-  'id, seller_id, total_sum, city_id, created_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method, order_items(id, product_id, qty, price, line_sum, is_gift, product_name_snapshot, product:products(name, unit))';
+  'id, seller_id, total_sum, city_id, created_at, sold_at, is_historical, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method, order_items(id, product_id, qty, price, line_sum, is_gift, product_name_snapshot, historical_commission_snapshot, product:products(name, unit))';
 
 export type FinanceWarningCode =
   | 'cogs_is_current_catalog_not_historical'
@@ -60,7 +69,19 @@ export type FinanceWarningCode =
   | 'seller_missing_rate'
   | 'seller_unpaid_debt_accrual'
   | 'seller_goods_zero_cost'
-  | 'seller_city_scope';
+  | 'seller_city_scope'
+  | 'wac_cogs_snapshots_only'
+  | 'wac_purchases_not_cogs'
+  | 'wac_adjust_write_up_not_income'
+  | 'wac_stock_losses_company_wide'
+  | 'wac_true_up_catch_up'
+  | 'wac_true_up_pool_estimate'
+  | 'wac_true_up_later_purchase'
+  | 'wac_opening_missing'
+  | 'wac_opening_unknown'
+  | 'wac_events_unavailable'
+  | 'wac_zero_cost_snapshot'
+  | 'wac_cancel_restore_not_revenue';
 
 export type SellerPnlStatus = 'skipped' | 'connected' | 'missing' | 'error';
 
@@ -69,6 +90,12 @@ export type FinanceCogsQuality = 'historical' | 'estimated' | 'mixed' | 'incompl
 export type FinanceExpenseRow = {
   id?: string | null;
   expense_date?: string | null;
+  paid_at?: string | null;
+  period_start?: string | null;
+  period_end?: string | null;
+  is_recurring?: boolean | null;
+  campaign_name?: string | null;
+  capitalized_in_lot_id?: string | null;
   category?: string | null;
   amount?: number | string | null;
   city_id?: string | null;
@@ -85,11 +112,13 @@ export type FinanceOrderItem = {
   line_sum?: number | null;
   is_gift?: boolean | null;
   product_name_snapshot?: string | null;
+  historical_commission_snapshot?: number | string | null;
   product?: { name?: string | null; unit?: string | null } | { name?: string | null; unit?: string | null }[] | null;
 };
 
 export type FinanceOrder = OrderForAccounting & {
   id?: string | null;
+  order_number?: string | null;
   seller_id?: string | null;
   city_id?: string | null;
   order_items?: FinanceOrderItem[] | null;
@@ -113,9 +142,11 @@ export type FinanceCityRow = {
   missingCostProductCount: number;
   cityOperatingExpenses: number;
   cityCargoCustoms: number;
+  cityCommissionAccrual: number;
   companyExpensesExcluded: number;
   estimatedGrossProfit: number | null;
   estimatedNetProfit: number | null;
+  profitAfterDirect: number | null;
 };
 
 export type FinanceSellerRow = {
@@ -175,6 +206,12 @@ export type SellerFinancePnl = {
   cutoverDate: string | null;
   missingRateCount: number;
   unpaidDebtAccrued: number;
+  cityCommissions: Array<{
+    cityId: string | null;
+    accrued: number;
+    reversed: number;
+    missingRateCount: number;
+  }>;
 };
 
 export type AdminFinanceReport = {
@@ -198,7 +235,9 @@ export type AdminFinanceReport = {
   cityTaggedExpenses: number;
   expensesComplete: boolean;
   commissionAccrual: number;
+  historicalCommissionAnalytics: number;
   commissionReversal: number;
+  profitAfterCommission: number | null;
   goodsIssueCogs: number;
   goodsSettlementCredit: number;
   sellerCompensationNet: number;
@@ -234,6 +273,19 @@ export type AdminFinanceReport = {
   profitReliable: boolean;
   cogsQuality: FinanceCogsQuality;
   cogsIsHistorical: boolean;
+  wacStatus: WacFinanceStatus;
+  stockShortageLoss: number;
+  stockAdjustPnlLoss: number;
+  stockAdjustWriteUp: number;
+  stockAdjustWriteDown: number;
+  purchaseInventoryValue: number;
+  stockTrueUpSoldCogs: number;
+  stockTrueUpInventory: number;
+  laterPurchaseSkuCount: number;
+  openingApplied: boolean;
+  cancelRestoreValue: number;
+  goodsOutEventValue: number;
+  zeroCostNonGiftLineCount: number;
 };
 
 export type BuildAdminFinanceInput = {
@@ -254,6 +306,8 @@ export type BuildAdminFinanceInput = {
   sellerPnl?: SellerFinancePnl | null;
   sellerPnlStatus?: SellerPnlStatus;
   cityScoped?: boolean;
+  wacStatus?: WacFinanceStatus;
+  wacPeriod?: WacFinancePeriod | null;
 };
 
 function money(n: number): number {
@@ -274,6 +328,35 @@ function ymdOf(value: string | null | undefined): string | null {
 
 function inYmdSpan(dateYmd: string, fromYmd: string, toYmd: string): boolean {
   return dateYmd >= fromYmd && dateYmd <= toYmd;
+}
+
+export function expenseRecognitionSpan(row: FinanceExpenseRow): { start: string; end: string } | null {
+  const start = ymdOf(row.period_start) || ymdOf(row.expense_date);
+  const end = ymdOf(row.period_end) || ymdOf(row.expense_date);
+  if (!start || !end || end < start) return null;
+  return { start, end };
+}
+
+export function daysInclusiveYmd(fromYmd: string, toYmd: string): number {
+  const a = Date.parse(`${fromYmd}T12:00:00+05:00`);
+  const b = Date.parse(`${toYmd}T12:00:00+05:00`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return 0;
+  return Math.round((b - a) / 86400000) + 1;
+}
+
+export function recognizedExpenseAmount(row: FinanceExpenseRow, fromYmd: string, toYmd: string): number {
+  const span = expenseRecognitionSpan(row);
+  if (!span) return 0;
+  const overlapFrom = span.start > fromYmd ? span.start : fromYmd;
+  const overlapTo = span.end < toYmd ? span.end : toYmd;
+  if (overlapFrom > overlapTo) return 0;
+  const amount = money(asAmount(row.amount));
+  if (!(amount > 0)) return 0;
+  const total = daysInclusiveYmd(span.start, span.end);
+  const overlap = daysInclusiveYmd(overlapFrom, overlapTo);
+  if (total <= 0 || overlap <= 0) return 0;
+  if (overlap === total) return amount;
+  return money(amount * (overlap / total));
 }
 
 function productLabel(item: FinanceOrderItem): { name: string; unit: string } {
@@ -317,8 +400,9 @@ export function uniqueLiveExpenses(
   const seenOp = new Set<string>();
   for (const row of expenses || []) {
     if (row.deleted_at != null && String(row.deleted_at).trim() !== '') continue;
-    const day = ymdOf(row.expense_date);
-    if (!day || !inYmdSpan(day, fromYmd, toYmd)) continue;
+    if (row.capitalized_in_lot_id) continue;
+    const span = expenseRecognitionSpan(row);
+    if (!span || span.end < fromYmd || span.start > toYmd) continue;
     const id = row.id ? String(row.id) : '';
     const op = row.operation_id ? String(row.operation_id) : '';
     if (id && seenId.has(id)) continue;
@@ -411,6 +495,7 @@ export function emptySellerFinancePnl(): SellerFinancePnl {
     cutoverDate: null,
     missingRateCount: 0,
     unpaidDebtAccrued: 0,
+    cityCommissions: [],
   };
 }
 
@@ -441,6 +526,20 @@ export function parseSellerFinancePnl(payload: unknown): SellerFinancePnl {
     pnl.seller_compensation_net ?? accrued - reversed + goodsCogs - goodsCredit,
   );
   const cutover = manual.cutover_date;
+  const byCityRaw = commissions.by_city;
+  const cityCommissions: SellerFinancePnl['cityCommissions'] = [];
+  if (Array.isArray(byCityRaw)) {
+    for (const item of byCityRaw) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      cityCommissions.push({
+        cityId: row.city_id ? String(row.city_id) : null,
+        accrued: jsonNum(row.accrued),
+        reversed: jsonNum(row.reversed),
+        missingRateCount: jsonInt(row.missing_rate_count),
+      });
+    }
+  }
   return {
     loaded: true,
     commissionAccrued: accrued,
@@ -470,6 +569,7 @@ export function parseSellerFinancePnl(payload: unknown): SellerFinancePnl {
     cutoverDate: typeof cutover === 'string' && cutover ? cutover.slice(0, 10) : null,
     missingRateCount: jsonInt(commissions.missing_rate_count),
     unpaidDebtAccrued: jsonNum(commissions.unpaid_debt_accrued),
+    cityCommissions,
   };
 }
 
@@ -564,13 +664,32 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     sellerPnl: sellerPnlInput = null,
     sellerPnlStatus = 'skipped',
     cityScoped = false,
+    wacStatus = 'preparing',
+    wacPeriod: wacPeriodInput = null,
   } = input;
+  const wacActive = wacIsActive(wacStatus);
+  const wacPeriod = wacActive ? wacPeriodInput || emptyWacFinancePeriod('active') : emptyWacFinancePeriod('preparing');
   const snapshotMap = itemSnapshotsUnavailable ? null : itemSnapshots;
+  const allowCatalogEstimate = !wacActive;
+  const wacEventsLoaded = !wacActive || Boolean(wacPeriod.loaded);
+  const openingApplied = !wacActive || wacPeriod.openingApplied === true;
+  const laterPurchaseSkuCount = wacActive ? wacPeriod.laterPurchaseSkuCount || 0 : 0;
   const sellerPnl = sellerPnlInput?.loaded ? sellerPnlInput : emptySellerFinancePnl();
   const sellerPnlLoaded = sellerPnl.loaded;
 
   const uniqueOrders = mergeFinanceOrders([orders]);
   const recognized = uniqueOrders.filter((o) => isConfirmedInRange(o, range));
+  let historicalCommissionAnalytics = 0;
+  for (const order of recognized) {
+    if (order.is_historical !== true) continue;
+    for (const item of order.order_items ?? []) {
+      if (item.is_gift === true) continue;
+      if (item.historical_commission_snapshot == null || item.historical_commission_snapshot === '') continue;
+      historicalCommissionAnalytics = money(
+        historicalCommissionAnalytics + asAmount(item.historical_commission_snapshot)
+      );
+    }
+  }
   const revenue = money(sumConfirmedInRange(uniqueOrders, range));
   const costMap = costByProductId(costs);
   const liveExpenses = uniqueLiveExpenses(expenses, fromYmd, toYmd);
@@ -580,6 +699,7 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
   let missingCostLineCount = 0;
   let historicalLineCount = 0;
   let estimatedLineCount = 0;
+  let zeroCostNonGiftLineCount = 0;
   const missingProducts = new Set<string>();
 
   type CityAcc = {
@@ -658,6 +778,7 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
       seller.missing.add(productId || '__unknown__');
       return;
     }
+    if (source === 'historical' && unit === 0 && !isGift) zeroCostNonGiftLineCount += 1;
     const line = money(qty * unit);
     cogsKnown = money(cogsKnown + line);
     city.cogsKnown = money(city.cogsKnown + line);
@@ -718,6 +839,7 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
       const resolved = resolveLineUnitCost({
         snapshot: snapshotForItem(item, snapshotMap),
         catalog,
+        allowCatalogEstimate: allowCatalogEstimate && order.is_historical !== true,
       });
       addCogs(pid, qty, gift, city, seller, resolved.unit, resolved.source);
       if (!(qty > 0)) continue;
@@ -752,8 +874,14 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
   let companyWideExpenses = 0;
   let cityTaggedExpenses = 0;
 
+  const cityCommissionMap = new Map<string, number>();
+  for (const row of sellerPnl.cityCommissions) {
+    if (!row.cityId) continue;
+    cityCommissionMap.set(row.cityId, money(row.accrued - row.reversed));
+  }
+
   for (const row of liveExpenses) {
-    const amount = money(asAmount(row.amount));
+    const amount = recognizedExpenseAmount(row, fromYmd, toYmd);
     if (!(amount > 0)) continue;
     const category = (row.category || 'other').trim() || 'other';
     const cityId = row.city_id ? String(row.city_id) : null;
@@ -796,11 +924,29 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
   const missingCostProductCount = missingProducts.size;
   const partialGrossProfit = money(revenue - cogsKnown);
   const estimatedGrossProfit = cogsComplete ? partialGrossProfit : null;
-  const sellerCompensationNet = applySellerCompensation ? money(sellerPnl.sellerCompensationNet) : 0;
+  const sellerCompensationNet = cityScoped
+    ? 0
+    : money((applySellerCompensation ? sellerPnl.sellerCompensationNet : 0) + historicalCommissionAnalytics);
+  const profitAfterCommission =
+    !cityScoped && cogsComplete ? money(partialGrossProfit - sellerCompensationNet) : null;
   const otherOperatingExpenses = operatingExpenses;
+  const stockShortageLoss = wacActive && !cityScoped ? money(wacPeriod.shortageLoss) : 0;
+  const stockAdjustPnlLoss = wacActive && !cityScoped ? money(wacPeriod.adjustPnlLoss) : 0;
+  const stockAdjustWriteUp = wacActive ? money(wacPeriod.adjustIncrease) : 0;
+  const stockAdjustWriteDown = wacActive ? money(wacPeriod.adjustDecrease) : 0;
+  const purchaseInventoryValue = wacActive ? money(wacPeriod.purchaseValue) : 0;
+  const stockTrueUpSoldCogs = wacActive && !cityScoped ? money(wacPeriod.trueUpSoldCogs || 0) : 0;
+  const stockTrueUpInventory = wacActive ? money(wacPeriod.trueUpInventory || 0) : 0;
   const computedNetProfit =
     !cityScoped && cogsComplete && goodsCogsComplete
-      ? money(partialGrossProfit - sellerCompensationNet - otherOperatingExpenses)
+      ? money(
+          partialGrossProfit -
+            sellerCompensationNet -
+            otherOperatingExpenses -
+            stockShortageLoss -
+            stockAdjustPnlLoss -
+            stockTrueUpSoldCogs
+        )
       : null;
   const profitReviewRequired =
     cityScoped ||
@@ -808,7 +954,10 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     sellerPnl.payoutUnclassified > 0 ||
     sellerPnl.payoutUnclassifiedCount > 0 ||
     sellerPnl.missingRateCount > 0 ||
-    !sellerPnl.goodsLedgerConsistent;
+    !sellerPnl.goodsLedgerConsistent ||
+    (wacActive && stockAdjustWriteUp > 0) ||
+    (wacActive && !wacEventsLoaded) ||
+    (wacActive && !openingApplied);
   const pnlDisconnected = sellerPnlStatus === 'missing' || sellerPnlStatus === 'error';
   const netInputsComplete =
     !cityScoped &&
@@ -836,9 +985,10 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
   const warnings: FinanceWarningCode[] = [];
   if (itemSnapshotsUnavailable) warnings.push('cogs_historical_unavailable');
   if (cogsQuality === 'mixed') warnings.push('cogs_mixed_historical_and_estimated');
-  else if (cogsQuality === 'estimated' && lineCount > 0 && !itemSnapshotsUnavailable) {
+  else if (cogsQuality === 'estimated' && lineCount > 0 && !itemSnapshotsUnavailable && !wacActive) {
     warnings.push('cogs_is_current_catalog_not_historical');
   }
+  if (wacActive && !cogsComplete) warnings.push('wac_cogs_snapshots_only');
   if (!cogsComplete) warnings.push('cogs_incomplete');
   if (!goodsCogsComplete) warnings.push('seller_goods_cogs_incomplete');
   if (!expensesInputComplete) warnings.push('expenses_incomplete');
@@ -853,6 +1003,25 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
   if (sellerPnl.goodsZeroCostLineCount > 0) warnings.push('seller_goods_zero_cost');
   if (cityScoped) warnings.push('seller_city_scope');
   warnings.push('cargo_customs_held_out_of_net');
+  if (wacActive && purchaseInventoryValue !== 0) warnings.push('wac_purchases_not_cogs');
+  if (wacActive && stockAdjustWriteUp > 0) warnings.push('wac_adjust_write_up_not_income');
+  if (
+    wacActive &&
+    cityScoped &&
+    (wacPeriod.shortageLoss > 0 || wacPeriod.adjustPnlLoss > 0 || wacPeriod.trueUpSoldCogs !== 0)
+  ) {
+    warnings.push('wac_stock_losses_company_wide');
+  }
+  if (wacActive && stockTrueUpSoldCogs !== 0) warnings.push('wac_true_up_catch_up');
+  if (wacActive && (stockTrueUpSoldCogs !== 0 || stockTrueUpInventory !== 0)) {
+    warnings.push('wac_true_up_pool_estimate');
+  }
+  if (wacActive && laterPurchaseSkuCount > 0) warnings.push('wac_true_up_later_purchase');
+  if (wacActive && wacPeriod.openingApplied === false) warnings.push('wac_opening_missing');
+  if (wacActive && wacEventsLoaded && wacPeriod.openingApplied == null) warnings.push('wac_opening_unknown');
+  if (wacActive && !wacEventsLoaded) warnings.push('wac_events_unavailable');
+  if (wacActive && zeroCostNonGiftLineCount > 0) warnings.push('wac_zero_cost_snapshot');
+  if (wacActive && (wacPeriod.cancelRestoreValue || 0) !== 0) warnings.push('wac_cancel_restore_not_revenue');
   if (companyWideExpenses > 0) warnings.push('company_expenses_not_allocated_to_cities');
   if (revenue === 0) warnings.push('zero_revenue');
 
@@ -865,6 +1034,9 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     .map(([cityId, acc]) => {
       const cityCogsComplete = acc.missing.size === 0;
       const estimatedGross = cityCogsComplete ? money(acc.revenue - acc.cogsKnown) : null;
+      const cityCommissionAccrual = cityCommissionMap.get(cityId) || 0;
+      const estimatedNet =
+        cityCogsComplete && expensesInputComplete ? money((estimatedGross ?? 0) - acc.cityOperating) : null;
       return {
         cityId,
         cityName: cityNames?.get(cityId) || unnamedCityLabel,
@@ -875,10 +1047,14 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
         missingCostProductCount: acc.missing.size,
         cityOperatingExpenses: acc.cityOperating,
         cityCargoCustoms: acc.cityCargo,
+        cityCommissionAccrual,
         companyExpensesExcluded: companyWideExpenses,
         estimatedGrossProfit: estimatedGross,
-        estimatedNetProfit:
-          cityCogsComplete && expensesInputComplete ? money((estimatedGross ?? 0) - acc.cityOperating) : null,
+        estimatedNetProfit: estimatedNet,
+        profitAfterDirect:
+          estimatedGross != null && expensesInputComplete
+            ? money(estimatedGross - cityCommissionAccrual - acc.cityOperating)
+            : null,
       };
     })
     .sort((a, b) => b.revenue - a.revenue || a.cityName.localeCompare(b.cityName, 'ru'));
@@ -946,8 +1122,10 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     companyWideExpenses,
     cityTaggedExpenses,
     expensesComplete: expensesInputComplete,
-    commissionAccrual: sellerPnl.commissionAccrued,
+    commissionAccrual: money(sellerPnl.commissionAccrued + historicalCommissionAnalytics),
+    historicalCommissionAnalytics,
     commissionReversal: sellerPnl.commissionReversed,
+    profitAfterCommission,
     goodsIssueCogs: sellerPnl.goodsCogs,
     goodsSettlementCredit: sellerPnl.goodsCredit,
     sellerCompensationNet,
@@ -983,5 +1161,67 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     profitReliable,
     cogsQuality,
     cogsIsHistorical,
+    wacStatus,
+    stockShortageLoss,
+    stockAdjustPnlLoss,
+    stockAdjustWriteUp,
+    stockAdjustWriteDown,
+    purchaseInventoryValue,
+    stockTrueUpSoldCogs,
+    stockTrueUpInventory,
+    laterPurchaseSkuCount,
+    openingApplied,
+    cancelRestoreValue: wacActive ? money(wacPeriod.cancelRestoreValue || 0) : 0,
+    goodsOutEventValue: wacActive ? money(wacPeriod.goodsOutValue || 0) : 0,
+    zeroCostNonGiftLineCount,
   };
+}
+
+export type AdsCampaignRow = {
+  expenseId: string;
+  campaignName: string | null;
+  cityId: string | null;
+  fromYmd: string;
+  toYmd: string;
+  budget: number;
+  salesInWindow: number;
+  orderCount: number;
+  attributionKnown: boolean;
+  roiReliable: boolean;
+};
+
+export function buildAdsCampaignRows(params: {
+  orders: FinanceOrder[];
+  expenses: FinanceExpenseRow[] | null | undefined;
+  fromYmd: string;
+  toYmd: string;
+}): AdsCampaignRow[] {
+  const rows: AdsCampaignRow[] = [];
+  for (const row of uniqueLiveExpenses(params.expenses, params.fromYmd, params.toYmd)) {
+    if ((row.category || '') !== 'ads') continue;
+    const span = expenseRecognitionSpan(row);
+    if (!span || !row.id) continue;
+    const from = new Date(`${span.start}T00:00:00+05:00`);
+    const toNext = new Date(`${addDaysYmd(span.end, 1)}T00:00:00+05:00`);
+    const inWindow = params.orders.filter((o) => {
+      if (row.city_id && o.city_id !== row.city_id) return false;
+      return isConfirmedInRange(o, { from, toNext });
+    });
+    const sales = money(sumConfirmedInRange(inWindow, { from, toNext }));
+    const hasWindow = Boolean(row.period_start && row.period_end);
+    const roiReliable = hasWindow && Boolean(row.city_id) && Boolean(row.campaign_name);
+    rows.push({
+      expenseId: String(row.id),
+      campaignName: row.campaign_name ? String(row.campaign_name) : null,
+      cityId: row.city_id ? String(row.city_id) : null,
+      fromYmd: span.start,
+      toYmd: span.end,
+      budget: money(asAmount(row.amount)),
+      salesInWindow: sales,
+      orderCount: inWindow.length,
+      attributionKnown: false,
+      roiReliable,
+    });
+  }
+  return rows;
 }

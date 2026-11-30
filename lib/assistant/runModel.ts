@@ -1,8 +1,10 @@
+import dns from 'node:dns';
 import OpenAI from 'openai';
 import type { ResponseInputItem } from 'openai/resources/responses/responses';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   ASSISTANT_DEFAULT_MODEL,
+  ASSISTANT_INVOICE_DEFAULT_MODEL,
   ASSISTANT_HISTORY_CHAR_EACH,
   ASSISTANT_HISTORY_MESSAGES,
   ASSISTANT_MAX_OUTPUT_TOKENS,
@@ -13,17 +15,39 @@ import {
 import { ASSISTANT_INSTRUCTIONS } from '@/lib/assistant/prompt';
 import { capText, stripIdentifiers } from '@/lib/assistant/sanitize';
 import { ASSISTANT_TOOLS, executeAssistantTool } from '@/lib/assistant/tools';
+import { consumeIsolateModelCall } from '@/lib/assistant/isolateModelBudget';
+import { openaiNodeFetch } from '@/lib/assistant/openaiFetch';
 
 type HistoryRow = { role: string; content: string };
 
+function readOpenAiKey(): string {
+  return String(process.env.OPENAI_API_KEY || '').replace(/[^\x21-\x7E]/g, '');
+}
+
 export function openaiClient(): OpenAI {
-  const apiKey = process.env.OPENAI_API_KEY;
+  const apiKey = readOpenAiKey();
   if (!apiKey) throw new Error('missing_openai_key');
-  return new OpenAI({ apiKey, timeout: ASSISTANT_OPENAI_TIMEOUT_MS, maxRetries: 0 });
+  try {
+    dns.setDefaultResultOrder('ipv4first');
+  } catch {
+    /* ignore older Node */
+  }
+  return new OpenAI({
+    apiKey,
+    timeout: ASSISTANT_OPENAI_TIMEOUT_MS,
+    maxRetries: 0,
+    fetch: openaiNodeFetch,
+  });
 }
 
 export function modelName(): string {
   return (process.env.OPENAI_MODEL || ASSISTANT_DEFAULT_MODEL).trim() || ASSISTANT_DEFAULT_MODEL;
+}
+
+export function invoiceModelName(): string {
+  return (
+    (process.env.OPENAI_INVOICE_MODEL || ASSISTANT_INVOICE_DEFAULT_MODEL).trim() || ASSISTANT_INVOICE_DEFAULT_MODEL
+  );
 }
 
 export function toModelInput(history: HistoryRow[], userText: string): ResponseInputItem[] {
@@ -55,6 +79,7 @@ export async function generateAssistantReply(
   for (let round = 0; round < ASSISTANT_TOOL_ROUNDS; round += 1) {
     const remaining = ASSISTANT_REQUEST_DEADLINE_MS - (Date.now() - started);
     if (remaining < 2000) throw new Error('timed out');
+    consumeIsolateModelCall();
     const response = await client.responses.create(
       {
         model: modelName(),

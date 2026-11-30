@@ -17,6 +17,9 @@ export type DraftItemResolved = {
   stock: number | null;
   line_sum: number;
   unresolved: boolean;
+  qty_missing?: boolean;
+  qty_invalid?: boolean;
+  qty_assumed?: boolean;
   candidates?: DraftCandidate[];
 };
 
@@ -35,6 +38,8 @@ export type DraftResolved = {
   pickup_date: string | null;
   invoice_date: string | null;
   invoice_time: string | null;
+  is_historical?: boolean;
+  opening_link_id?: string | null;
   comment: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;
@@ -52,6 +57,9 @@ export type DraftPreviewItem = {
   is_gift: boolean;
   line_sum: number;
   unresolved: boolean;
+  qty_missing?: boolean;
+  qty_invalid?: boolean;
+  qty_assumed?: boolean;
   candidates?: DraftCandidate[];
 };
 
@@ -67,6 +75,7 @@ export type DraftPreview = {
   is_preorder: boolean;
   invoice_date: string | null;
   invoice_time: string | null;
+  is_historical?: boolean;
   pickup_date: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;

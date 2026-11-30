@@ -10,7 +10,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { useAuth } from '@/lib/auth';
 import { useTranslation } from '@/lib/i18n';
 import { PRODUCT_CATALOG_SELECT, type Product, type Profile } from '@/lib/types';
-import { runExclusive } from '@/lib/exclusiveAsync';
+import { newClientOperationId, runExclusive } from '@/lib/exclusiveAsync';
 import {
   SELLER_RATE_OVERRIDES_LIST,
   SELLER_RATE_OVERRIDE_SET,
@@ -19,7 +19,10 @@ import {
   SELLER_TARIFF_PLANS_LIST,
   SELLER_TARIFF_RATES_LIST,
   SELLER_TARIFF_RATE_SET,
+  SELLER_TARIFF_RATE_INSERT_CLOSED,
   SELLER_MISSING_ACCRUALS_LIST,
+  SELLER_MISSING_RATE_RESTORE,
+  SELLER_MISSING_RATE_RESTORE_PREVIEW,
   SELLER_UNACCRUED_ITEMS_LIST,
   SELLER_ACCRUAL_CONSISTENCY,
   SELLER_ACCRUAL_RETRY_ITEM,
@@ -68,10 +71,14 @@ export default function AdminSellerTariffsPage() {
   const [retryBusy, setRetryBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [missingRows, setMissingRows] = useState<Array<Record<string, unknown>>>([]);
+  const [restoreRows, setRestoreRows] = useState<Array<Record<string, unknown>>>([]);
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const [unaccruedRows, setUnaccruedRows] = useState<UnaccruedCommissionItem[]>([]);
   const [consistency, setConsistency] = useState<AccrualConsistencySummary | null>(null);
   const [retryItemId, setRetryItemId] = useState('');
   const [showHistory, setShowHistory] = useState(false);
+  const [histFrom, setHistFrom] = useState('2026-10-15T00:00');
+  const [histTo, setHistTo] = useState('');
 
   const load = useCallback(async (opts?: { preserveMessage?: boolean }) => {
     if (!opts?.preserveMessage) {
@@ -134,6 +141,8 @@ export default function AdminSellerTariffsPage() {
       p_limit: 100,
     });
     setMissingRows(rpcItems<Record<string, unknown>>(missingPayload));
+    const { data: restorePayload } = await supabase.rpc(SELLER_MISSING_RATE_RESTORE_PREVIEW, { p_limit: 100 });
+    setRestoreRows(rpcItems<Record<string, unknown>>(restorePayload));
     const { data: unaccruedPayload, error: unaccruedErr } = await supabase.rpc(SELLER_UNACCRUED_ITEMS_LIST, {
       p_limit: 100,
     });
@@ -179,6 +188,8 @@ export default function AdminSellerTariffsPage() {
       const planA = planByCode(plans, 'A');
       const planB = planByCode(plans, 'B');
       const from = new Date().toISOString();
+      const closedFrom = histTo ? new Date(histFrom).toISOString() : from;
+      const closedTo = histTo ? new Date(histTo).toISOString() : null;
       const jobs: Array<{ plan: TariffPlan; productId: string; amount: number }> = [];
       for (const product of products) {
         const parsedA = parseTariffAmount(draftA[product.id] ?? '');
@@ -197,12 +208,20 @@ export default function AdminSellerTariffsPage() {
         return;
       }
       for (const job of jobs) {
-        const { error } = await supabase.rpc(SELLER_TARIFF_RATE_SET, {
-          p_plan_id: job.plan.id,
-          p_product_id: job.productId,
-          p_amount_kzt: job.amount,
-          p_effective_from: from,
-        });
+        const { error } = closedTo
+          ? await supabase.rpc(SELLER_TARIFF_RATE_INSERT_CLOSED, {
+              p_plan_id: job.plan.id,
+              p_product_id: job.productId,
+              p_amount_kzt: job.amount,
+              p_effective_from: closedFrom,
+              p_effective_to: closedTo,
+            })
+          : await supabase.rpc(SELLER_TARIFF_RATE_SET, {
+              p_plan_id: job.plan.id,
+              p_product_id: job.productId,
+              p_amount_kzt: job.amount,
+              p_effective_from: from,
+            });
         if (error) {
           setMessage(error.message);
           setSaving(false);
@@ -275,6 +294,30 @@ export default function AdminSellerTariffsPage() {
     setRetryBusy(false);
   }
 
+  async function restoreMissing() {
+    const ids = restoreRows
+      .filter((row) => row.restorable === true && typeof row.ledger_id === 'string')
+      .map((row) => String(row.ledger_id));
+    if (!isAdmin || restoreBusy || ids.length === 0) return;
+    setRestoreBusy(true);
+    await runExclusive('seller-tariffs-restore', async () => {
+      const { error } = await supabase.rpc(SELLER_MISSING_RATE_RESTORE, {
+        p_operation_id: newClientOperationId(),
+        p_ledger_ids: ids,
+      });
+      if (error) {
+        setMessageKind('error');
+        setMessage(error.message);
+        return;
+      }
+      const reloadErr = await load({ preserveMessage: true });
+      if (reloadErr) return;
+      setMessageKind('ok');
+      setMessage(t('sellerTariffs.restoreDone'));
+    });
+    setRestoreBusy(false);
+  }
+
   return (
     <Protected role="admin">
       <div className="min-h-screen bg-white">
@@ -314,6 +357,26 @@ export default function AdminSellerTariffsPage() {
             <input type="checkbox" checked={showHistory} onChange={(e) => setShowHistory(e.target.checked)} />
             {t('sellerTariffs.showHistory')}
           </label>
+          <div className="mb-3 flex flex-wrap gap-2 text-sm">
+            <label>
+              {t('histImport.period')}
+              <input
+                type="datetime-local"
+                className="ml-2 rounded border px-2 py-1"
+                value={histFrom}
+                onChange={(e) => setHistFrom(e.target.value)}
+              />
+            </label>
+            <label>
+              →
+              <input
+                type="datetime-local"
+                className="ml-2 rounded border px-2 py-1"
+                value={histTo}
+                onChange={(e) => setHistTo(e.target.value)}
+              />
+            </label>
+          </div>
           <TableScroll minWidth="720px">
             <table className="min-w-[720px] w-full text-sm">
               <thead>
@@ -535,6 +598,51 @@ export default function AdminSellerTariffsPage() {
               </tbody>
             </table>
           </TableScroll>
+
+          <h2 className="text-lg font-semibold mt-8 mb-2">{t('sellerTariffs.restorePreview')}</h2>
+          <p className="text-sm text-gray-700 mb-3">{t('sellerTariffs.missingHint')}</p>
+          <TableScroll minWidth="720px">
+            <table className="min-w-[720px] w-full text-sm">
+              <thead>
+                <tr className="text-left border-b">
+                  <th className="p-2">{t('sellerTariffs.colOrder')}</th>
+                  <th className="p-2">{t('sellerTariffs.colSeller')}</th>
+                  <th className="p-2">{t('sellerTariffs.colProduct')}</th>
+                  <th className="p-2">{t('sellerTariffs.proposed')}</th>
+                  <th className="p-2">{t('sellerTariffs.colStatus')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {restoreRows.length === 0 ? (
+                  <tr>
+                    <td className="p-2 text-gray-600" colSpan={5}>
+                      {t('sellerTariffs.restoreNone')}
+                    </td>
+                  </tr>
+                ) : (
+                  restoreRows.map((row) => (
+                    <tr key={String(row.ledger_id)} className="border-b">
+                      <td className="p-2">{String(row.order_number || row.order_id || '')}</td>
+                      <td className="p-2">{String(row.seller_name || row.seller_id || '')}</td>
+                      <td className="p-2">{String(row.product_name || row.product_id || '')}</td>
+                      <td className="p-2">
+                        {row.proposed_amount == null ? '—' : formatTariffAmount(Number(row.proposed_amount), '—')}
+                      </td>
+                      <td className="p-2">{row.restorable === true ? t('sellerTariffs.restoreRun') : t('sellerTariffs.missingFlag')}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </TableScroll>
+          <button
+            type="button"
+            className="mt-3 px-4 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50 min-h-11"
+            disabled={!isAdmin || restoreBusy || !restoreRows.some((row) => row.restorable === true)}
+            onClick={() => void restoreMissing()}
+          >
+            {t('sellerTariffs.restoreRun')}
+          </button>
 
           <h2 className="text-lg font-semibold mt-8 mb-2">{t('sellerTariffs.missingTitle')}</h2>
           <p className="text-sm text-gray-700 mb-3">{t('sellerTariffs.missingHint')}</p>

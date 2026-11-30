@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import TableScroll from '@/components/TableScroll';
 import CollapsibleFilters from '@/components/CollapsibleFilters';
+import SellerLedgerHistory from '@/components/SellerLedgerHistory';
 import { supabase } from '@/lib/supabaseClient';
 import { useTranslation } from '@/lib/i18n';
 import { getTodayLocalISO } from '@/lib/datetime';
@@ -13,6 +14,7 @@ import {
   SELLER_CASH_PAYOUT,
   SELLER_LEDGER_LIST,
   asSellerBalance,
+  asSellerLedgerEntry,
   cashHistoryToTimestamp,
   cashOperationTimestamp,
   formatTariffAmount,
@@ -93,7 +95,11 @@ export default function SellerBalancesView({ canMutate }: { canMutate: boolean }
       setHistory([]);
       return;
     }
-    setHistory(rpcItems<SellerLedgerEntry>(data));
+    setHistory(
+      rpcItems<SellerLedgerEntry>(data)
+        .map((item) => asSellerLedgerEntry(item))
+        .filter((row): row is SellerLedgerEntry => row != null),
+    );
   }, [fromYmd, toYmd, today]);
 
   useEffect(() => {
@@ -257,6 +263,7 @@ export default function SellerBalancesView({ canMutate }: { canMutate: boolean }
                 <input
                   className="border rounded-lg px-3 py-2 w-full min-h-11 mb-2"
                   inputMode="decimal"
+                  data-payout-amount
                   placeholder={t('sellerBalances.amount')}
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
@@ -276,6 +283,7 @@ export default function SellerBalancesView({ canMutate }: { canMutate: boolean }
                 />
                 <button
                   type="button"
+                  data-payout-submit
                   className="px-4 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50 min-h-11 w-full"
                   disabled={payoutBlocked}
                   onClick={() => void postCash('payout')}
@@ -322,32 +330,7 @@ export default function SellerBalancesView({ canMutate }: { canMutate: boolean }
               onChange={(e) => setToYmd(e.target.value)}
             />
           </div>
-          <TableScroll minWidth="720px">
-            <table className="min-w-[720px] w-full text-sm">
-              <thead>
-                <tr className="text-left border-b">
-                  <th className="p-2">{t('sellerBalances.colDate')}</th>
-                  <th className="p-2">{t('sellerBalances.colRecorded')}</th>
-                  <th className="p-2">{t('sellerBalances.colType')}</th>
-                  <th className="p-2">{t('sellerBalances.colAmount')}</th>
-                  <th className="p-2">{t('sellerBalances.colOrder')}</th>
-                  <th className="p-2">{t('sellerBalances.colComment')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((row) => (
-                  <tr key={row.id} className="border-b">
-                    <td className="p-2">{row.accrued_at}</td>
-                    <td className="p-2">{row.created_at}</td>
-                    <td className="p-2">{t(`sellerBalances.type.${row.entry_type}`)}</td>
-                    <td className="p-2">{money(Number(row.amount))}</td>
-                    <td className="p-2">{row.order_id || '—'}</td>
-                    <td className="p-2">{row.comment || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableScroll>
+          <SellerLedgerHistory rows={history} sellerName={selected.display_name} />
         </section>
       ) : null}
     </div>

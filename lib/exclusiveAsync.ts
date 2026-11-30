@@ -1,3 +1,5 @@
+import { createSecureUuid } from './secureUuid';
+
 const inflight = new Map<string, Promise<unknown>>();
 
 /**
@@ -20,5 +22,5 @@ export function hasExclusiveInflight(key: string): boolean {
 
 /** Stable id for a new user-initiated mutation. Persist until that attempt finishes. */
 export function newClientOperationId(): string {
-  return crypto.randomUUID();
+  return createSecureUuid();
 }

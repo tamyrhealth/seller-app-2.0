@@ -6,6 +6,9 @@ import { supabase } from '@/lib/supabaseClient';
 import { useTranslation } from '@/lib/i18n';
 import { runExclusive, newClientOperationId } from '@/lib/exclusiveAsync';
 import { FINANCE_COSTS_RPC } from '@/lib/adminFinance';
+import { WAC_SYSTEM_STATUS_RPC } from '@/lib/wacPurchaseLots';
+import { parseWacCatalogCosts, WAC_CATALOG_COSTS_RPC } from '@/lib/wacCatalogCost';
+import { parseWacSystemStatus } from '@/lib/wacFinance';
 import type { ProductCostRow } from '@/lib/productCost';
 import { PRODUCT_CATALOG_SELECT, type City, type Product } from '@/lib/types';
 import {
@@ -84,11 +87,20 @@ export default function SellerGoodsView({ canMutate }: { canMutate: boolean }) {
     setProducts((productRows || []) as Product[]);
 
     if (canMutate) {
-      const { data: costRows } = await supabase.rpc(FINANCE_COSTS_RPC);
+      const [{ data: costRows }, statusRes, wacRes] = await Promise.all([
+        supabase.rpc(FINANCE_COSTS_RPC),
+        supabase.rpc(WAC_SYSTEM_STATUS_RPC),
+        supabase.rpc(WAC_CATALOG_COSTS_RPC),
+      ]);
       const map = new Map<string, number | null>();
       (Array.isArray(costRows) ? (costRows as ProductCostRow[]) : []).forEach((row) => {
         map.set(row.id, row.cost_price);
       });
+      if (parseWacSystemStatus(statusRes.error ? null : statusRes.data) === 'active') {
+        for (const item of parseWacCatalogCosts(wacRes.error ? null : wacRes.data).items) {
+          map.set(item.productId, item.unitWac);
+        }
+      }
       setCosts(map);
     }
     setLoading(false);

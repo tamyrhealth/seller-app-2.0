@@ -102,9 +102,10 @@ export default function AssistantTransferManageCard({
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <button
             type="button"
+            data-assistant-confirm="transfer-manage"
             disabled={busy}
             onClick={onConfirm}
-            className="px-3 py-2 rounded-lg bg-green-600 text-white disabled:opacity-50"
+            className="min-h-11 px-3 py-2 rounded-lg bg-green-600 text-white disabled:opacity-50"
           >
             {confirmLabel}
           </button>
@@ -112,7 +113,7 @@ export default function AssistantTransferManageCard({
             type="button"
             disabled={busy}
             onClick={onDismiss}
-            className="px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
+            className="min-h-11 px-3 py-2 rounded-lg bg-white border border-gray-300 text-gray-900 disabled:opacity-50"
           >
             Отменить действие
           </button>

@@ -105,6 +105,22 @@ export async function resolveCancelPreview(
     errors,
   };
 
+  const { data: fin } = await db.rpc('cancel_order_preview', { p_order_id: order.id });
+  const finObj = (typeof fin === 'string' ? JSON.parse(fin) : fin) as {
+    refund_amount?: number;
+    bonus_reverse?: number;
+    return_stock?: boolean;
+    release_reserve?: boolean;
+    close_debt?: boolean;
+  } | null;
+  if (finObj && typeof finObj === 'object') {
+    preview.refund_amount = Number(finObj.refund_amount || 0);
+    preview.bonus_reverse = Number(finObj.bonus_reverse || 0);
+    preview.release_reserve = finObj.release_reserve === true;
+    preview.close_debt = finObj.close_debt === true;
+    if (typeof finObj.return_stock === 'boolean') preview.will_return_stock = finObj.return_stock;
+  }
+
   if (canceled) {
     return { content: `Заказ ${canonical} уже отменён. Повторно остатки не возвращаю.`, preview };
   }

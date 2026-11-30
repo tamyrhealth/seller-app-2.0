@@ -203,6 +203,21 @@ function uniqueOrAmbiguous(ranked: { product: CatalogProduct; score: number }[])
   return { chosen: null, candidates: candidates.slice(0, 5), reason: 'ambiguous' };
 }
 
+function significantNumbers(value: string): string[] {
+  const stripped = String(value || '').replace(
+    /\d+(?:[.,]\d+)?\s*(?:мл|ml|гр\.?|г|g|кг|kg)(?=$|[^\p{L}\p{N}])/giu,
+    ' '
+  );
+  return [...new Set((stripped.match(/\d+/g) || []).filter((n) => n.length >= 2 || Number(n) >= 10))];
+}
+
+function numbersCompatible(query: string, candidate: string): boolean {
+  const qn = significantNumbers(query);
+  if (!qn.length) return true;
+  const cn = significantNumbers(candidate);
+  return qn.every((n) => cn.includes(n));
+}
+
 export function resolveProductQuery(query: string, catalog: CatalogProduct[]): ProductMatchResult {
   const folded = foldTransferProductQuery(query);
   const active = activeCatalog(catalog);
@@ -214,8 +229,10 @@ export function resolveProductQuery(query: string, catalog: CatalogProduct[]): P
   if (exact.length > 1) return { chosen: null, candidates: exact.slice(0, 5), reason: 'ambiguous' };
 
   const rule = findAliasRule(folded) || findAliasRule(query);
-  if (rule) {
-    const hits = pickByTarget(active, rule.target);
+  if (rule && numbersCompatible(query, rule.target) && numbersCompatible(folded, rule.target)) {
+    const hits = pickByTarget(active, rule.target).filter(
+      (p) => numbersCompatible(query, p.name) && numbersCompatible(folded, p.name)
+    );
     if (hits.length === 1) return { chosen: hits[0], candidates: hits, reason: 'alias' };
     if (hits.length > 1) {
       const exactCore = hits.filter((p) => coreEqual(p, rule.target));
@@ -226,7 +243,7 @@ export function resolveProductQuery(query: string, catalog: CatalogProduct[]): P
 
   const ranked = active
     .map((product) => ({ product, score: Math.max(similarScore(folded, product), similarScore(query, product)) }))
-    .filter((x) => x.score >= 40)
+    .filter((x) => x.score >= 40 && numbersCompatible(query, x.product.name) && numbersCompatible(folded, x.product.name))
     .sort((a, b) => b.score - a.score);
   return uniqueOrAmbiguous(ranked);
 }

@@ -1,5 +1,5 @@
 import { MAP_PAD, MAP_VB_H, MAP_VB_W, projectKz } from '@/lib/adminMap';
-import { findKzGeoCity, type KzGeoCity } from '@/lib/kzCityCoords';
+import { findMapLocationGeo, type KzGeoCity } from '@/lib/kzCityCoords';
 import {
   transferDisplayStatus,
   transferLineQtys,
@@ -34,6 +34,7 @@ export type MapTransferInput = {
   to_city_id: string;
   status: string;
   created_at: string;
+  received_at?: string | null;
   items?: MapTransferItemInput[] | null;
   stock_transfer_items?: MapTransferItemInput[] | null;
 };
@@ -55,6 +56,7 @@ export type MapTransferDocument = {
   status: string;
   displayStatus: string;
   createdAt: string;
+  receivedAt: string | null;
   fromCityId: string;
   fromWarehouseName: string;
   toCityId: string;
@@ -194,12 +196,13 @@ export function mapTransferDocument(
       lost: totals.lost,
     }),
     createdAt: transfer.created_at,
+    receivedAt: transfer.received_at || null,
     fromCityId: transfer.from_city_id,
     fromWarehouseName: fromName,
     toCityId: transfer.to_city_id,
     toWarehouseName: toName,
-    fromGeoId: findKzGeoCity(fromName)?.id ?? null,
-    toGeoId: findKzGeoCity(toName)?.id ?? null,
+    fromGeoId: findMapLocationGeo(fromName)?.id ?? null,
+    toGeoId: findMapLocationGeo(toName)?.id ?? null,
     sent: qty3(totals.sent),
     received: qty3(totals.received),
     lost: qty3(totals.lost),
@@ -242,26 +245,15 @@ function sortGroups(a: MapTransferGroup, b: MapTransferGroup): number {
   return a.id.localeCompare(b.id);
 }
 
-export function buildAdminMapTransfers(opts: {
-  transfers: MapTransferInput[];
-  warehouses: MapTransferWarehouse[];
-  products?: MapTransferProduct[];
-}): AdminMapTransfersReport {
-  const active: MapTransferDocument[] = [];
-  for (const transfer of opts.transfers) {
-    const doc = mapTransferDocument(transfer, opts.warehouses, opts.products);
-    if (!isActiveMapTransfer(doc.status, doc.remaining)) continue;
-    active.push(doc);
-  }
-
+function groupTransferDocuments(docs: MapTransferDocument[]): AdminMapTransfersReport {
   const buckets = new Map<string, MapTransferGroup>();
-  for (const doc of active) {
+  for (const doc of docs) {
     const kind = groupKind(doc);
     const id = groupId(kind, doc);
     let group = buckets.get(id);
     if (!group) {
-      const fromGeo = doc.fromGeoId ? findKzGeoCity(doc.fromWarehouseName) : null;
-      const toGeo = doc.toGeoId ? findKzGeoCity(doc.toWarehouseName) : null;
+      const fromGeo = doc.fromGeoId ? findMapLocationGeo(doc.fromWarehouseName) : null;
+      const toGeo = doc.toGeoId ? findMapLocationGeo(doc.toWarehouseName) : null;
       const from = kind === 'unknown' ? emptyEndpoint() : geoEndpoint(fromGeo);
       const to = kind === 'unknown' ? emptyEndpoint() : geoEndpoint(toGeo);
       const intraCity = kind === 'local';
@@ -304,10 +296,47 @@ export function buildAdminMapTransfers(opts: {
     routes,
     local,
     unknown,
-    activeCount: active.length,
-    documentCount: active.length,
-    itemCount: active.reduce((sum, doc) => sum + doc.items.length, 0),
+    activeCount: docs.filter((d) => isActiveMapTransfer(d.status, d.remaining)).length,
+    documentCount: docs.length,
+    itemCount: docs.reduce((sum, doc) => sum + doc.items.length, 0),
   };
+}
+
+export function buildAdminMapTransfers(opts: {
+  transfers: MapTransferInput[];
+  warehouses: MapTransferWarehouse[];
+  products?: MapTransferProduct[];
+}): AdminMapTransfersReport {
+  const active: MapTransferDocument[] = [];
+  for (const transfer of opts.transfers) {
+    const doc = mapTransferDocument(transfer, opts.warehouses, opts.products);
+    if (!isActiveMapTransfer(doc.status, doc.remaining)) continue;
+    active.push(doc);
+  }
+  return groupTransferDocuments(active);
+}
+
+/** Closed / inactive documents only — never drawn with trucks. */
+export function buildAdminMapClosedTransfers(opts: {
+  transfers: MapTransferInput[];
+  warehouses: MapTransferWarehouse[];
+  products?: MapTransferProduct[];
+}): AdminMapTransfersReport {
+  const closed: MapTransferDocument[] = [];
+  for (const transfer of opts.transfers) {
+    const doc = mapTransferDocument(transfer, opts.warehouses, opts.products);
+    if (isActiveMapTransfer(doc.status, doc.remaining)) continue;
+    closed.push(doc);
+  }
+  return groupTransferDocuments(closed);
+}
+
+export function mapTransferStatusKey(doc: MapTransferDocument): string {
+  if (doc.status === 'cancelled') return 'map.statusCancelled';
+  if (doc.remaining > 0) return doc.received > 0 ? 'map.statusPartial' : 'map.statusInTransit';
+  if (doc.lost > 0) return 'map.statusShortage';
+  if (doc.returned > 0 && doc.received <= 0) return 'map.statusReturned';
+  return 'map.statusReceived';
 }
 
 const EMPTY_MAP_TRANSFERS: AdminMapTransfersReport = {

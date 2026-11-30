@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import Protected from '@/components/Protected';
 import NavSeller from '@/components/NavSeller';
-import TableScroll from '@/components/TableScroll';
+import SellerLedgerHistory from '@/components/SellerLedgerHistory';
 import { supabase } from '@/lib/supabaseClient';
 import { useAuth } from '@/lib/auth';
 import { useTranslation } from '@/lib/i18n';
@@ -13,6 +13,7 @@ import {
   SELLER_MY_BALANCE,
   SELLER_MY_LEDGER,
   asSellerBalance,
+  asSellerLedgerEntry,
   cashHistoryToTimestamp,
   cashOperationTimestamp,
   emptySellerBalance,
@@ -54,7 +55,11 @@ export default function SellerBalancePage() {
       setMessage(ledgerErr.message);
       setHistory([]);
     } else {
-      setHistory(rpcItems<SellerLedgerEntry>(ledger));
+      setHistory(
+        rpcItems<SellerLedgerEntry>(ledger)
+          .map((item) => asSellerLedgerEntry(item))
+          .filter((row): row is SellerLedgerEntry => row != null),
+      );
     }
     setLoading(false);
   }, [fromYmd, toYmd, profile?.id]);
@@ -112,28 +117,7 @@ export default function SellerBalancePage() {
               onChange={(e) => setToYmd(e.target.value)}
             />
           </div>
-          <TableScroll minWidth="640px">
-            <table className="min-w-[640px] w-full text-sm">
-              <thead>
-                <tr className="text-left border-b">
-                  <th className="p-2">{t('sellerBalances.colDate')}</th>
-                  <th className="p-2">{t('sellerBalances.colType')}</th>
-                  <th className="p-2">{t('sellerBalances.colAmount')}</th>
-                  <th className="p-2">{t('sellerBalances.colComment')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((entry) => (
-                  <tr key={entry.id} className="border-b">
-                    <td className="p-2">{entry.accrued_at}</td>
-                    <td className="p-2">{t(`sellerBalances.type.${entry.entry_type}`)}</td>
-                    <td className="p-2">{money(Number(entry.amount))}</td>
-                    <td className="p-2">{entry.comment || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableScroll>
+          <SellerLedgerHistory rows={history} sellerName={profile?.display_name} />
         </div>
       </div>
     </Protected>

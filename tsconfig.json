@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2017",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -19,7 +23,9 @@
       }
     ],
     "paths": {
-      "@/*": ["./*"]
+      "@/*": [
+        "./*"
+      ]
     }
   },
   "include": [
@@ -28,7 +34,62 @@
     "**/*.tsx",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    "**/*.mts"
+    "**/*.mts",
+    ".next-verify-521ea/types/**/*.ts",
+    ".next-verify-521ea/dev/types/**/*.ts",
+    ".next-local-test/types/**/*.ts",
+    ".next-local-test/dev/types/**/*.ts",
+    ".next-lan-ops/types/**/*.ts",
+    ".next-lan-ops/dev/types/**/*.ts",
+    ".next-final02-build/types/**/*.ts",
+    ".next-final02-build/dev/types/**/*.ts",
+    ".next-final03c-build/types/**/*.ts",
+    ".next-final03c-build/dev/types/**/*.ts",
+    ".next-final03-ops-build/types/**/*.ts",
+    ".next-final03-ops-build/dev/types/**/*.ts",
+    ".next-final03-cancel/types/**/*.ts",
+    ".next-final03-cancel/dev/types/**/*.ts",
+    ".next-final04a/types/**/*.ts",
+    ".next-final04a/dev/types/**/*.ts",
+    ".next-final04b/types/**/*.ts",
+    ".next-final04b/dev/types/**/*.ts",
+    ".next-final04b2-e2e/types/**/*.ts",
+    ".next-final04b2-e2e/dev/types/**/*.ts",
+    ".next-final04b2/types/**/*.ts",
+    ".next-final04b2/dev/types/**/*.ts",
+    ".next-final04b3/types/**/*.ts",
+    ".next-final04b3/dev/types/**/*.ts",
+    ".next-final05/types/**/*.ts",
+    ".next-final05/dev/types/**/*.ts",
+    ".next-final05-build/types/**/*.ts",
+    ".next-final05-build/dev/types/**/*.ts",
+    ".next-final06-e2e/types/**/*.ts",
+    ".next-final06-e2e/dev/types/**/*.ts",
+    ".next-final062-build/types/**/*.ts",
+    ".next-final062-build/dev/types/**/*.ts",
+    ".next-final063-build/types/**/*.ts",
+    ".next-final063-build/dev/types/**/*.ts",
+    ".next-final064-build/types/**/*.ts",
+    ".next-final064-build/dev/types/**/*.ts",
+    ".next-final065-build/types/**/*.ts",
+    ".next-final065-build/dev/types/**/*.ts",
+    ".next-final065-restore/types/**/*.ts",
+    ".next-final065-restore/dev/types/**/*.ts",
+    ".next-final065-qty/types/**/*.ts",
+    ".next-final065-qty/dev/types/**/*.ts",
+    ".next-final071-accept/types/**/*.ts",
+    ".next-final071-accept/dev/types/**/*.ts",
+    ".next-final071-preorders/types/**/*.ts",
+    ".next-final071-preorders/dev/types/**/*.ts",
+    ".next-final072-build/types/**/*.ts",
+    ".next-final072-build/dev/types/**/*.ts",
+    ".next-final0721-build/types/**/*.ts",
+    ".next-final0721-build/dev/types/**/*.ts",
+    ".next-final074-audit/types/**/*.ts",
+    ".next-final074-audit/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules",
+    ".next-final06-e2e"
+  ]
 }

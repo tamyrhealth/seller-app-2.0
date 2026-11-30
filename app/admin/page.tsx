@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import {
   adminDashboardAvgCheck,
   productQtySharePct,
@@ -8,6 +9,7 @@ import {
 } from '@/lib/adminDashboardView';
 import Protected from '@/components/Protected';
 import NavAdmin from '@/components/NavAdmin';
+import AccountingCutoverCard from '@/components/AccountingCutoverCard';
 import { useTranslation } from '@/lib/i18n';
 import { supabase } from '@/lib/supabaseClient';
 import { getTodayLocalISO, getLocalDayRangeInTz } from '@/lib/datetime';
@@ -140,7 +142,7 @@ function DashboardSkeleton() {
 }
 
 export default function AdminPage() {
-  const { t } = useTranslation();
+  const { t, lang } = useTranslation();
   const deletedSellerLabel = t('admin.deletedSeller');
   const [todayRevenue, setTodayRevenue] = useState(0);
   const [todayOrders, setTodayOrders] = useState(0);
@@ -171,15 +173,16 @@ export default function AdminPage() {
       const fromISO = range.from.toISOString();
       const toNextISO = range.toNext.toISOString();
       const orderSelect =
-        'id, seller_id, total_sum, city_id, created_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, order_items(product_id, qty, is_gift, product_name_snapshot, product:products(name, unit))';
+        'id, seller_id, total_sum, city_id, created_at, sold_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, order_items(product_id, qty, is_gift, product_name_snapshot, product:products(name, unit))';
 
-      const [createdRes, fulfilledRes, debtPaidRes] = await Promise.all([
+      const [createdRes, soldRes, fulfilledRes, debtPaidRes] = await Promise.all([
         supabase.from('orders').select(orderSelect).gte('created_at', fromISO).lt('created_at', toNextISO),
+        supabase.from('orders').select(orderSelect).gte('sold_at', fromISO).lt('sold_at', toNextISO),
         supabase.from('orders').select(orderSelect).gte('fulfilled_at', fromISO).lt('fulfilled_at', toNextISO),
         supabase.from('orders').select(orderSelect).gte('debt_paid_at', fromISO).lt('debt_paid_at', toNextISO),
       ]);
 
-      const loadError = createdRes.error || fulfilledRes.error || debtPaidRes.error;
+      const loadError = createdRes.error || soldRes.error || fulfilledRes.error || debtPaidRes.error;
       if (loadError) {
         if (!cancelled) {
           setError(loadError.message);
@@ -190,7 +193,7 @@ export default function AdminPage() {
 
       const seen = new Set<string>();
       const allRows: OrderRow[] = [];
-      for (const row of [...(createdRes.data || []), ...(fulfilledRes.data || []), ...(debtPaidRes.data || [])] as OrderRow[]) {
+      for (const row of [...(createdRes.data || []), ...(soldRes.data || []), ...(fulfilledRes.data || []), ...(debtPaidRes.data || [])] as OrderRow[]) {
         if (row.id && !seen.has(row.id)) {
           seen.add(row.id);
           allRows.push(row);
@@ -256,9 +259,32 @@ export default function AdminPage() {
       <div className="min-h-screen bg-slate-50">
         <NavAdmin />
         <div className="mx-auto max-w-6xl p-4 pb-10">
-          <div className="mb-6">
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{t('admin.dashboard')}</h1>
-            <p className="mt-1 text-sm text-slate-500">{t('admin.todaySubtitle')}</p>
+          <AccountingCutoverCard />
+          <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{t('admin.dashboard')}</h1>
+              <p className="mt-1 text-sm text-slate-500">
+                {new Date().toLocaleDateString(lang === 'kz' ? 'kk-KZ' : 'ru-RU', {
+                  weekday: 'long',
+                  day: 'numeric',
+                  month: 'long',
+                  year: 'numeric',
+                })}
+                {' · '}
+                {t('admin.todaySubtitle')}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link href="/admin/new-order" className="rounded-lg bg-[var(--app-accent)] px-3 py-2 text-sm font-medium text-white">
+                {t('admin.newOrder')}
+              </Link>
+              <Link href="/admin/assistant" className="rounded-lg border border-[var(--app-border)] bg-white px-3 py-2 text-sm font-medium text-slate-800">
+                {t('admin.assistant')}
+              </Link>
+              <Link href="/admin/orders" className="rounded-lg border border-[var(--app-border)] bg-white px-3 py-2 text-sm font-medium text-slate-800">
+                {t('admin.orders')}
+              </Link>
+            </div>
           </div>
 
           {loading ? (

@@ -1,3 +1,5 @@
+import { createSecureUuid } from './secureUuid';
+
 const STORE_KEY = 'seller-app:inventory-op:v1';
 const TAB_KEY = 'seller-app:inventory-op-tab';
 
@@ -37,7 +39,7 @@ function getTabId(): string {
   const session = storageOf('sessionStorage');
   const existing = session?.getItem(TAB_KEY);
   if (existing) return existing;
-  const id = crypto.randomUUID();
+  const id = createSecureUuid();
   session?.setItem(TAB_KEY, id);
   return id;
 }
@@ -80,6 +82,27 @@ export function inventoryRestockFingerprint(cityId: string, productId: string, q
 
 export function inventoryAdjustFingerprint(cityId: string, productId: string, newQty: number): string {
   return JSON.stringify({ kind: 'adjust', cityId, productId, qty: Number(newQty.toFixed(3)) });
+}
+
+export function inventoryWacAdjustFingerprint(opts: {
+  cityId: string;
+  productId: string;
+  newQty: number;
+  reason: string;
+  valueDelta: number;
+  confirmZero: boolean;
+  pnlClass: string;
+}): string {
+  return JSON.stringify({
+    kind: 'wac_adjust',
+    cityId: opts.cityId,
+    productId: opts.productId,
+    qty: Number(opts.newQty.toFixed(3)),
+    reason: opts.reason.trim(),
+    valueDelta: Number(opts.valueDelta.toFixed(2)),
+    confirmZero: opts.confirmZero === true,
+    pnlClass: opts.pnlClass.trim() || null,
+  });
 }
 
 function roundQty(qty: number): number {
@@ -139,7 +162,7 @@ export function getOrCreateInventoryOperationId(kind: Kind, fingerprint: string)
   if (op && op.kind === kind && op.fingerprint === fingerprint && op.status === 'pending') {
     return op.key;
   }
-  const key = crypto.randomUUID();
+  const key = createSecureUuid();
   writeOp({ key, kind, fingerprint, status: 'pending' });
   return key;
 }

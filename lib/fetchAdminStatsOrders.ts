@@ -7,7 +7,7 @@ const PAGE = ORDER_STATS_PAGE;
 const MAX = ORDER_STATS_MAX;
 
 export const ORDER_STATS_SELECT =
-  'id, seller_id, total_sum, city_id, created_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_due_at, order_items(id, product_id, qty, price, line_sum, is_gift, product_name_snapshot, product:products(name, unit))';
+  'id, order_number, seller_id, total_sum, city_id, created_at, sold_at, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_due_at, order_payments(amount, kind, reverses_id), order_items(id, product_id, qty, price, line_sum, is_gift, product_name_snapshot, product:products(name, unit))';
 
 export type FetchOrdersResult = {
   orders: StatsOrder[];
@@ -43,7 +43,7 @@ export async function fetchRecognizedWindow(range: {
   const fromISO = range.from.toISOString();
   const toNextISO = range.toNext.toISOString();
 
-  const run = (column: 'created_at' | 'fulfilled_at' | 'debt_paid_at') =>
+  const run = (column: 'created_at' | 'sold_at' | 'fulfilled_at' | 'debt_paid_at') =>
     fetchPaged((from, to) =>
       supabase
         .from('orders')
@@ -54,15 +54,16 @@ export async function fetchRecognizedWindow(range: {
         .range(from, to)
     );
 
-  const [created, fulfilled, debtPaid] = await Promise.all([
+  const [created, sold, fulfilled, debtPaid] = await Promise.all([
     run('created_at'),
+    run('sold_at'),
     run('fulfilled_at'),
     run('debt_paid_at'),
   ]);
-  const err = created.error || fulfilled.error || debtPaid.error;
+  const err = created.error || sold.error || fulfilled.error || debtPaid.error;
   const seen = new Set<string>();
   const orders: StatsOrder[] = [];
-  for (const row of [...created.rows, ...fulfilled.rows, ...debtPaid.rows]) {
+  for (const row of [...created.rows, ...sold.rows, ...fulfilled.rows, ...debtPaid.rows]) {
     if (row.id) {
       if (seen.has(row.id)) continue;
       seen.add(row.id);
@@ -71,7 +72,7 @@ export async function fetchRecognizedWindow(range: {
   }
   return {
     orders,
-    truncated: created.truncated || fulfilled.truncated || debtPaid.truncated,
+    truncated: created.truncated || sold.truncated || fulfilled.truncated || debtPaid.truncated,
     error: err,
   };
 }

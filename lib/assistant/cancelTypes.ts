@@ -20,6 +20,11 @@ export type CancelPreview = {
   stock_note: string;
   can_cancel: boolean;
   errors: { code: string; message: string }[];
+  refund_amount?: number;
+  bonus_reverse?: number;
+  release_reserve?: boolean;
+  close_debt?: boolean;
+  candidates?: { order_number: string; seller_name: string | null; total_sum: number }[];
 };
 
 export type CancelCardState = 'preview' | 'confirmed' | 'dismissed' | 'blocked';

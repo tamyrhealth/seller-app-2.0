@@ -1,4 +1,5 @@
-import { getAccountingDate, isConfirmedInRange } from '@/lib/accounting';
+import { getOperationalSalesAt, isOperationalSalesInRange } from '@/lib/accounting';
+import { debtRemaining, type OrderPaymentLedgerRow } from '@/lib/debtPayment';
 import {
   addDaysYmd,
   getTodayLocalISO,
@@ -29,10 +30,12 @@ export type StatsOrderItem = {
 
 export type StatsOrder = {
   id?: string;
+  order_number?: string | null;
   seller_id?: string | null;
   total_sum?: number | null;
   city_id?: string | null;
   created_at?: string | null;
+  sold_at?: string | null;
   status?: string | null;
   payment_type?: string | null;
   is_preorder?: boolean | null;
@@ -43,6 +46,7 @@ export type StatsOrder = {
   debt_paid_at?: string | null;
   debt_due_at?: string | null;
   order_items?: StatsOrderItem[] | null;
+  order_payments?: Array<{ amount?: number | null; kind?: string | null; reverses_id?: string | null }> | null;
 };
 
 export type QtyByUnit = { unit: string; qty: number };
@@ -319,7 +323,10 @@ export function summarizeUnpaidDebts(params: {
       const has = (o.order_items ?? []).some((i) => matchesProductFilter(i, productId) && !isGift(i));
       if (!has) continue;
     }
-    const amount = money(o.total_sum);
+    const pays = (o.order_payments || []) as OrderPaymentLedgerRow[];
+    const amount = pays.length
+      ? debtRemaining(Number(o.total_sum || 0), pays)
+      : money(o.total_sum);
     unpaidDebtAmount += amount;
     unpaidDebtOrders += 1;
     const sl = sellerLabel(o.seller_id, params.sellerNames, params.deletedSellerLabel);
@@ -418,7 +425,7 @@ export function buildAdminStats(params: {
     return true;
   });
 
-  const recognized = scoped.filter((o) => isConfirmedInRange(o, range));
+  const recognized = scoped.filter((o) => isOperationalSalesInRange(o, range));
 
   type SellerAcc = {
     name: string;
@@ -454,7 +461,7 @@ export function buildAdminStats(params: {
       ? matched.reduce((s, l) => s + l.revenue, 0)
       : money(o.total_sum);
 
-    const accDate = getAccountingDate(o);
+    const accDate = getOperationalSalesAt(o);
     const dayKey = accDate ? ymdInTz(accDate, 'Asia/Almaty') : '';
     if (dayKey) {
       const d = dailyMap.get(dayKey) || { date: dayKey, revenue: 0, orders: 0 };

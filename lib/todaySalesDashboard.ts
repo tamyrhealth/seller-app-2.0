@@ -1,4 +1,4 @@
-import { isConfirmedInRange, sumConfirmedInRange } from '@/lib/accounting';
+import { isOperationalSalesInRange, sumOperationalSalesInRange } from '@/lib/accounting';
 
 export type OrderItemRow = {
   product_id?: string | null;
@@ -14,6 +14,7 @@ export type OrderRow = {
   total_sum?: number;
   city_id?: string;
   created_at?: string;
+  sold_at?: string | null;
   status?: string;
   payment_type?: string | null;
   is_preorder?: boolean;
@@ -90,8 +91,8 @@ export function buildTodaySalesDashboard(params: {
   deletedSellerLabel: string;
 }): TodaySalesDashboard {
   const { orders, range, sellerNames, cityNames, deletedSellerLabel } = params;
-  const recognized = orders.filter((o) => isConfirmedInRange(o, range));
-  const todayRevenue = sumConfirmedInRange(orders, range);
+  const recognized = orders.filter((o) => isOperationalSalesInRange(o, range));
+  const todayRevenue = sumOperationalSalesInRange(orders, range);
 
   const cityMap = new Map<string, { revenue: number; count: number }>();
   for (const o of recognized) {

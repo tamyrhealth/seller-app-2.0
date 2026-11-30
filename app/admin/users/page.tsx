@@ -4,10 +4,21 @@ import { useEffect, useState } from 'react';
 import Protected from '@/components/Protected';
 import NavAdmin from '@/components/NavAdmin';
 import { supabase } from '@/lib/supabaseClient';
+import { useAuth } from '@/lib/auth';
 import type { Profile } from '@/lib/types';
 import type { City } from '@/lib/types';
 
 export default function AdminUsersPage() {
+  const { session } = useAuth();
+  const [createForm, setCreateForm] = useState({
+    email: '',
+    password: '',
+    display_name: '',
+    role: 'seller' as Profile['role'],
+    city_id: '',
+  });
+  const [resetUserId, setResetUserId] = useState('');
+  const [resetPassword, setResetPassword] = useState('');
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [cities, setCities] = useState<City[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,11 +44,6 @@ export default function AdminUsersPage() {
     can_manage_transfers: false,
   });
 
-  useEffect(() => {
-    load();
-    supabase.from('cities').select('*').then(({ data }) => setCities(data || []));
-  }, []);
-
   async function load() {
     const { data } = await supabase
       .from('profiles')
@@ -46,6 +52,12 @@ export default function AdminUsersPage() {
     setProfiles(data || []);
     setLoading(false);
   }
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial profile list
+    void load();
+    supabase.from('cities').select('*').then(({ data }) => setCities(data || []));
+  }, []);
 
   async function handleLink() {
     if (!linkForm.user_id.trim() || !linkForm.display_name.trim()) {
@@ -133,6 +145,51 @@ export default function AdminUsersPage() {
     load();
   }
 
+  async function handleCreateUser() {
+    if (!session?.access_token) {
+      alert('Нет сессии');
+      return;
+    }
+    const res = await fetch('/api/admin/users/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify(createForm),
+    });
+    const json = (await res.json()) as { ok?: boolean; message?: string };
+    if (!res.ok || !json.ok) {
+      alert(json.message || 'Ошибка создания');
+      return;
+    }
+    setCreateForm({ email: '', password: '', display_name: '', role: 'seller', city_id: '' });
+    load();
+  }
+
+  async function handleResetPassword() {
+    if (!session?.access_token) {
+      alert('Нет сессии');
+      return;
+    }
+    const res = await fetch('/api/admin/users/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ user_id: resetUserId, password: resetPassword }),
+    });
+    const json = (await res.json()) as { ok?: boolean; message?: string };
+    if (!res.ok || !json.ok) {
+      alert(json.message || 'Ошибка смены пароля');
+      return;
+    }
+    setResetUserId('');
+    setResetPassword('');
+    alert('Пароль обновлён');
+  }
+
   const cityMap = new Map(cities.map((c) => [c.id, c.name]));
   const activeCities = cities.filter((c) => c.is_active !== false);
   function citiesForSelect(currentCityId?: string | null) {
@@ -150,15 +207,27 @@ export default function AdminUsersPage() {
         <div className="p-4">
           <h1 className="text-2xl font-bold mb-4 text-gray-900">Продавцы и пользователи</h1>
 
-          <div className="mb-4 p-4 bg-amber-50 rounded-lg">
-            <p className="text-sm font-medium mb-2 text-gray-900">Инструкция по созданию пользователя:</p>
-            <ol className="text-sm list-decimal list-inside space-y-1 text-gray-700">
-              <li>Откройте Supabase Dashboard → Authentication → Users</li>
-              <li>Нажмите Add user → Create new user</li>
-              <li>Введите email и пароль</li>
-              <li>Скопируйте User ID (UUID) созданного пользователя</li>
-              <li>Ниже нажмите «Привязать пользователя» и введите данные</li>
-            </ol>
+          <div className="mb-4 p-4 bg-green-50 rounded-lg space-y-2">
+            <p className="text-sm font-medium text-gray-900">Создать аккаунт (без Dashboard)</p>
+            <input className="w-full px-3 py-2 border rounded" placeholder="Email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} />
+            <input className="w-full px-3 py-2 border rounded" placeholder="Пароль (от 8 символов)" type="password" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} />
+            <input className="w-full px-3 py-2 border rounded" placeholder="Имя" value={createForm.display_name} onChange={(e) => setCreateForm({ ...createForm, display_name: e.target.value })} />
+            <select className="w-full px-3 py-2 border rounded" value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as Profile['role'] })}>
+              <option value="seller">Продавец</option>
+              <option value="manager">Менеджер</option>
+              <option value="admin">Админ</option>
+            </select>
+            <select className="w-full px-3 py-2 border rounded" value={createForm.city_id} onChange={(e) => setCreateForm({ ...createForm, city_id: e.target.value })}>
+              <option value="">Город</option>
+              {citiesForSelect().map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <button type="button" className="px-4 py-2 bg-green-700 text-white rounded-lg" onClick={() => void handleCreateUser()}>Создать пользователя</button>
+            <p className="text-sm font-medium text-gray-900 pt-2">Сменить пароль</p>
+            <input className="w-full px-3 py-2 border rounded" placeholder="User ID" value={resetUserId} onChange={(e) => setResetUserId(e.target.value)} />
+            <input className="w-full px-3 py-2 border rounded" placeholder="Новый пароль" type="password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+            <button type="button" className="px-4 py-2 bg-blue-700 text-white rounded-lg" onClick={() => void handleResetPassword()}>Обновить пароль</button>
           </div>
 
           <button

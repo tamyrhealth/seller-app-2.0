@@ -67,6 +67,18 @@ export function readOrderIdFromSearch(search: string): string | null {
   return trimmed || null;
 }
 
+export function replaceSearchParam(name: string, value: string | null): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  const current = url.searchParams.get(name);
+  const next = value == null || !String(value).trim() ? null : String(value).trim();
+  if ((current || null) === next) return;
+  if (next) url.searchParams.set(name, next);
+  else url.searchParams.delete(name);
+  const qs = url.searchParams.toString();
+  window.history.replaceState(window.history.state, '', `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`);
+}
+
 export function activityOrderNumber(details: Record<string, unknown> | null | undefined): string | null {
   const raw = details?.order_number;
   if (typeof raw !== 'string') return null;

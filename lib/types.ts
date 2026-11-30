@@ -48,6 +48,7 @@ export type OrderItem = {
   product_name_snapshot: string;
   price: number;
   qty: number;
+  qty_reserved?: number | null;
   line_sum: number;
   is_gift?: boolean;
 };
@@ -56,6 +57,8 @@ export type Order = {
   id: string;
   order_number?: string | null;
   created_at: string;
+  sold_at?: string | null;
+  is_historical?: boolean | null;
   updated_at?: string;
   cancelled_at?: string | null;
   seller_id: string;

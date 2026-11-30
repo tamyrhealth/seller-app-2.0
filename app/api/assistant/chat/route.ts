@@ -12,6 +12,9 @@ import { parseCancelIntent } from '@/lib/assistant/cancelIntent';
 import { parseTransferIntent } from '@/lib/assistant/transferIntent';
 import { parseTransferManageIntent } from '@/lib/assistant/transferManageIntent';
 import { createServiceClient, createUserClient, readBearerToken } from '@/lib/assistant/supabaseServer';
+import { classifyOpenAiError, safeOpenAiErrorDetail } from '@/lib/assistant/openaiErrors';
+import { attachPhoneToOpenChatDraft, isPhoneFollowUpMessage } from '@/lib/assistant/phoneFollowUp';
+import { chatTurnCanSkipOpenAi } from '@/lib/assistant/opIntent';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -43,6 +46,13 @@ export async function POST(req: Request) {
     return jsonError(400, 'invalid_json', 'Некорректный запрос.');
   }
 
+  // Never take OpenAI credentials from the browser (body or headers).
+  const incoming = body as Record<string, unknown>;
+  delete incoming.OPENAI_API_KEY;
+  delete incoming.openai_api_key;
+  delete incoming.openaiApiKey;
+  delete incoming.apiKey;
+  delete incoming.api_key;
   const chatId = typeof body.chatId === 'string' ? body.chatId : '';
   const clientMessageId = typeof body.clientMessageId === 'string' ? body.clientMessageId : '';
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -138,7 +148,16 @@ export async function POST(req: Request) {
   const cancelIntent = parseCancelIntent(storedContent);
   const transferIntent = parseTransferIntent(storedContent);
   const transferManageIntent = parseTransferManageIntent(storedContent);
-  if (!cancelIntent && !transferIntent && !transferManageIntent && !process.env.OPENAI_API_KEY) {
+  const phoneFollow = isPhoneFollowUpMessage(storedContent);
+  const openaiKeyPresent = /[\x21-\x7E]/.test(String(process.env.OPENAI_API_KEY || ''));
+  if (
+    !cancelIntent &&
+    !transferIntent &&
+    !transferManageIntent &&
+    !phoneFollow &&
+    !chatTurnCanSkipOpenAi(storedContent) &&
+    !openaiKeyPresent
+  ) {
     return jsonError(503, 'missing_openai_key', 'Сервер без OPENAI_API_KEY. Сообщение сохранено, ответ ИИ недоступен.', true);
   }
 
@@ -178,6 +197,9 @@ export async function POST(req: Request) {
   const leaseId = claim.lease_id;
 
   try {
+    if (process.env.LAN_OPS_ISOLATE === '1' && req.headers.get('x-lan-ops-synthetic-fail') === 'once') {
+      throw new Error('timed out');
+    }
     const { data: history } = await userDb
       .from('assistant_messages')
       .select('role, content')
@@ -187,17 +209,38 @@ export async function POST(req: Request) {
     const last = rows[rows.length - 1];
     const withoutCurrent =
       last?.role === 'user' && last.content === storedContent ? rows.slice(0, -1) : rows;
-    const turn = await generateAssistantTurn(userDb, withoutCurrent, storedContent, {
-      id: user.id,
-      role: profile.role as string,
-      can_cancel_orders: profile.can_cancel_orders === true,
-      can_create_transfers: (profile as { can_create_transfers?: boolean }).can_create_transfers === true,
-      can_manage_transfers: (profile as { can_manage_transfers?: boolean }).can_manage_transfers === true,
-    });
+    let turn: Awaited<ReturnType<typeof generateAssistantTurn>>;
+    if (phoneFollow) {
+      const attached = await attachPhoneToOpenChatDraft({
+        service,
+        userDb,
+        chatId,
+        ownerId: user.id,
+        text: storedContent,
+      });
+      turn = {
+        content: attached
+          ? attached.content
+          : 'Нет активного черновика в этом диалоге, к которому можно привязать телефон. Укажите телефон в карточке заказа — в ИИ он не отправляется.',
+        draft: null,
+        transfer: null,
+        cancel: null,
+        transferManage: null,
+        op: null,
+      };
+    } else {
+      turn = await generateAssistantTurn(userDb, withoutCurrent, storedContent, {
+        id: user.id,
+        role: profile.role as string,
+        can_cancel_orders: profile.can_cancel_orders === true,
+        can_create_transfers: (profile as { can_create_transfers?: boolean }).can_create_transfers === true,
+        can_manage_transfers: (profile as { can_manage_transfers?: boolean }).can_manage_transfers === true,
+      });
+    }
     let text = turn.content;
     const forceNewInvoiceDraft = body.forceNewInvoiceDraft === true;
-    let skipDraftSave = false;
-    if (turn.draft && !forceNewInvoiceDraft) {
+    let skipDraftSave = phoneFollow && Boolean(turn.draft);
+    if (turn.draft && !forceNewInvoiceDraft && !phoneFollow) {
       const { data: existingDrafts } = await service
         .from('assistant_order_drafts')
         .select(
@@ -353,6 +396,19 @@ export async function POST(req: Request) {
           },
         })
         .eq('id', assistantMessageId);
+    } else if (turn.op && assistantMessageId) {
+      await service
+        .from('assistant_messages')
+        .update({
+          metadata: {
+            source: 'assistant_op',
+            request_id: clientMessageId,
+            kind: 'op_preview',
+            state: turn.op.can_confirm ? 'preview' : 'blocked',
+            preview: turn.op,
+          },
+        })
+        .eq('id', assistantMessageId);
     }
     return NextResponse.json({
       ok: true,
@@ -360,19 +416,21 @@ export async function POST(req: Request) {
       draftId: turn.draft?.id || turn.transfer?.id || null,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'openai_error';
+    const classified = classifyOpenAiError(err);
+    const detail = safeOpenAiErrorDetail(err);
     await service.rpc('fail_assistant_generation', {
       p_request_id: clientMessageId,
       p_lease_id: leaseId,
-      p_error: message,
+      p_error: detail ? `${classified.code}:${detail}` : classified.code,
     });
-    const retryable = !/invalid_api_key|incorrect api key/i.test(message);
-    if (/timeout|ETIMEDOUT|AbortError|timed out/i.test(message)) {
-      return jsonError(504, 'timeout', 'ИИ не ответил вовремя. Сообщение сохранено, можно повторить.', true);
-    }
-    if (/429|rate limit/i.test(message)) {
-      return jsonError(429, 'openai_rate', 'Лимит OpenAI. Подождите и повторите.', true);
-    }
-    return jsonError(502, 'openai_error', 'ИИ временно недоступен. История не потеряна, можно повторить.', retryable);
+    console.warn(
+      JSON.stringify({
+        src: 'assistant/chat',
+        code: classified.code,
+        http: classified.http,
+        openai_key_present: Boolean(process.env.OPENAI_API_KEY),
+      })
+    );
+    return jsonError(classified.http, classified.code, classified.message, classified.retryable);
   }
 }

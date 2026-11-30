@@ -6,7 +6,7 @@ import NavSeller from '@/components/NavSeller';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
 import { useAuth } from '@/lib/auth';
-import { sumConfirmedInRange, isConfirmedInRange } from '@/lib/accounting';
+import { sumOperationalSalesInRange, isOperationalSalesInRange } from '@/lib/accounting';
 import { getTodayLocalISO, getLocalDayRangeInTz } from '@/lib/datetime';
 import { useTranslation } from '@/lib/i18n';
 import { isSilentPageReload, markPageQueryPainted } from '@/lib/pageViewport';
@@ -48,15 +48,21 @@ export default function SellerPage() {
         const range = getLocalDayRangeInTz(today, 'Asia/Almaty');
         const fromISO = range.from.toISOString();
         const toNextISO = range.toNext.toISOString();
-        const selectCols = 'id, created_at, total_sum, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method';
+        const selectCols = 'id, created_at, sold_at, total_sum, status, payment_type, is_preorder, preorder_status, fulfilled_at, is_debt, debt_status, debt_paid_at, debt_payment_method';
 
-        const [ordinaryRes, fulfilledRes, paidDebtsRes] = await Promise.all([
+        const [ordinaryRes, soldRes, fulfilledRes, paidDebtsRes] = await Promise.all([
           supabase
             .from('orders')
             .select(selectCols)
             .eq('seller_id', profile.id)
             .gte('created_at', fromISO)
             .lt('created_at', toNextISO),
+          supabase
+            .from('orders')
+            .select(selectCols)
+            .eq('seller_id', profile.id)
+            .gte('sold_at', fromISO)
+            .lt('sold_at', toNextISO),
           supabase
             .from('orders')
             .select(selectCols)
@@ -74,15 +80,15 @@ export default function SellerPage() {
 
         const seen = new Set<string>();
         const allRows: Order[] = [];
-        for (const row of [...(ordinaryRes.data || []), ...(fulfilledRes.data || []), ...(paidDebtsRes.data || [])]) {
+        for (const row of [...(ordinaryRes.data || []), ...(soldRes.data || []), ...(fulfilledRes.data || []), ...(paidDebtsRes.data || [])]) {
           const o = row as Order;
           if (!seen.has(o.id)) {
             seen.add(o.id);
             allRows.push(o);
           }
         }
-        const sum = sumConfirmedInRange(allRows, range);
-        const count = allRows.filter((o) => isConfirmedInRange(o, range)).length;
+        const sum = sumOperationalSalesInRange(allRows, range);
+        const count = allRows.filter((o) => isOperationalSalesInRange(o, range)).length;
         setTodaySum(sum);
         setTodayCount(count);
       } catch (err) {

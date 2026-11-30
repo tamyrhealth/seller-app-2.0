@@ -55,16 +55,9 @@ export async function POST(req: Request) {
     return jsonError(400, 'invalid_json', 'Некорректный запрос.');
   }
   const action = body.action === 'dismiss' ? 'dismiss' : 'cancel';
-  const orderId = typeof body.orderId === 'string' ? body.orderId : '';
   const chatId = typeof body.chatId === 'string' ? body.chatId : '';
   const messageId = typeof body.messageId === 'string' ? body.messageId : '';
-  if (!UUID_RE.test(chatId) || (messageId && !UUID_RE.test(messageId))) {
-    return jsonError(400, 'invalid_ids', 'Некорректный идентификатор.');
-  }
-  if (action === 'cancel' && !UUID_RE.test(orderId)) {
-    return jsonError(400, 'invalid_ids', 'Некорректный идентификатор.');
-  }
-  if (action === 'dismiss' && !UUID_RE.test(messageId)) {
+  if (!UUID_RE.test(chatId) || !UUID_RE.test(messageId)) {
     return jsonError(400, 'invalid_ids', 'Некорректный идентификатор.');
   }
 
@@ -98,27 +91,30 @@ export async function POST(req: Request) {
     service = null;
   }
 
+  const { data: cardMsg } = service
+    ? await service.from('assistant_messages').select('id, metadata').eq('id', messageId).eq('chat_id', chatId).maybeSingle()
+    : await userDb.from('assistant_messages').select('id, metadata').eq('id', messageId).eq('chat_id', chatId).maybeSingle();
+  if (!cardMsg) return jsonError(404, 'not_found', 'Карточка отмены не найдена.');
+  const cardMeta = (cardMsg.metadata && typeof cardMsg.metadata === 'object' ? cardMsg.metadata : {}) as {
+    kind?: string;
+    state?: string;
+    preview?: CancelPreview;
+  };
+  if (cardMeta.kind !== 'cancel_preview' || !cardMeta.preview?.order_id) {
+    return jsonError(400, 'invalid_card', 'Это не карточка отмены.');
+  }
+  const orderId = cardMeta.preview.order_id;
+  if (!UUID_RE.test(orderId)) return jsonError(400, 'invalid_ids', 'Некорректный идентификатор.');
+
   if (action === 'dismiss') {
-    const { data: msg } = service
-      ? await service.from('assistant_messages').select('id, metadata').eq('id', messageId).eq('chat_id', chatId).maybeSingle()
-      : await userDb.from('assistant_messages').select('id, metadata').eq('id', messageId).eq('chat_id', chatId).maybeSingle();
-    if (!msg) return jsonError(404, 'not_found', 'Карточка отмены не найдена.');
-    const meta = (msg.metadata && typeof msg.metadata === 'object' ? msg.metadata : {}) as {
-      kind?: string;
-      state?: string;
-      preview?: CancelPreview;
-    };
-    if (meta.kind !== 'cancel_preview' || !meta.preview) {
-      return jsonError(400, 'invalid_card', 'Это не карточка отмены.');
-    }
     const { data: live } = await userDb
       .from('orders')
       .select('status, preorder_status')
-      .eq('id', meta.preview.order_id)
+      .eq('id', orderId)
       .maybeSingle();
     const next = resolveCancelCardState({
-      storedState: meta.state,
-      preview: meta.preview,
+      storedState: cardMeta.state,
+      preview: cardMeta.preview,
       liveStatus: live?.status as string | undefined,
       livePreorderStatus: live?.preorder_status as string | undefined,
     });
@@ -136,6 +132,10 @@ export async function POST(req: Request) {
       already: persistState === 'confirmed',
       state: persistState,
     });
+  }
+
+  if (cardMeta.state === 'confirmed' || cardMeta.state === 'dismissed') {
+    return NextResponse.json({ ok: true, already: true, state: cardMeta.state });
   }
 
   const perm = actorCanCancel(profile.role as string, profile.can_cancel_orders === true);

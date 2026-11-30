@@ -8,13 +8,14 @@ import {
 } from '@/lib/assistant/limits';
 import { capText, scrubRecord } from '@/lib/assistant/sanitize';
 import { parseOrderNumberQuery } from '@/lib/orderNumber';
+import { getCashInForPeriod, getSalesForPeriod, getSellerBalanceInfo } from '@/lib/assistant/infoQuery';
 
 export const ASSISTANT_TOOLS: FunctionTool[] = [
   {
     type: 'function',
     name: 'get_stock',
     description:
-      'Read-only current warehouse quantities by product and city. Use for questions about leftovers, powder, stock in all cities. Empty city_query means every city.',
+      'Read-only warehouse quantities. Returns qty_on_hand (physical), qty_reserved, qty_available. Empty city_query means every city. Never invent stock.',
     strict: true,
     parameters: {
       type: 'object',
@@ -67,6 +68,109 @@ export const ASSISTANT_TOOLS: FunctionTool[] = [
       required: ['order_number'],
     },
   },
+  {
+    type: 'function',
+    name: 'list_open_debts',
+    description: 'Read-only active customer debts. No phones. Does not record payment.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        seller_query: { type: 'string', description: 'Seller name fragment. Empty if unused.' },
+        customer_query: { type: 'string', description: 'Customer name fragment. Empty if unused.' },
+      },
+      required: ['seller_query', 'customer_query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'list_pending_preorders',
+    description: 'Read-only pending preorders not yet issued.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        city_query: { type: 'string', description: 'City fragment. Empty for all.' },
+      },
+      required: ['city_query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'list_in_transit_transfers',
+    description: 'Read-only stock transfers currently in transit. Schematic, not GPS.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        city_query: { type: 'string', description: 'From or to city fragment. Empty for all.' },
+      },
+      required: ['city_query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_sales_for_period',
+    description:
+      'Read-only operational sales (same rules as /admin/stats and dashboard): revenue, order_count, avg_check. Not Cash In, not accounting realization. Canceled orders excluded. Paid debts count on full repayment date. Paid preorders count on confirm date. Empty city_query/seller_query means all. period: today, yesterday, last7, last30, thisMonth, lastMonth, custom, or YYYY-MM.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        period: {
+          type: 'string',
+          description: 'today | yesterday | last7 | last30 | thisMonth | lastMonth | custom | YYYY-MM',
+        },
+        from_ymd: { type: 'string', description: 'YYYY-MM-DD when period=custom. Empty otherwise.' },
+        to_ymd: { type: 'string', description: 'YYYY-MM-DD inclusive when period=custom. Empty otherwise.' },
+        city_query: { type: 'string', description: 'City name fragment. Empty for all cities.' },
+        seller_query: { type: 'string', description: 'Seller name fragment. Empty for all sellers.' },
+      },
+      required: ['period', 'from_ymd', 'to_ymd', 'city_query', 'seller_query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_cash_in_for_period',
+    description:
+      'Read-only Cash In from order_payments (same as /admin/finance): receipts minus refunds/reversals. Includes partial debt payments and preorder pay-at-confirm. Does not include seller remittance. Not operational sales.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        period: {
+          type: 'string',
+          description: 'today | yesterday | last7 | last30 | thisMonth | lastMonth | custom | YYYY-MM',
+        },
+        from_ymd: { type: 'string', description: 'YYYY-MM-DD when period=custom. Empty otherwise.' },
+        to_ymd: { type: 'string', description: 'YYYY-MM-DD inclusive when custom. Empty otherwise.' },
+        city_query: { type: 'string', description: 'City fragment. Empty for all.' },
+        seller_query: { type: 'string', description: 'Seller fragment. Empty for all.' },
+        method: { type: 'string', description: 'kaspi, cash, transfer, or empty for all methods.' },
+      },
+      required: ['period', 'from_ymd', 'to_ymd', 'city_query', 'seller_query', 'method'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'get_seller_balance',
+    description:
+      'Read-only seller_ledger snapshot via admin_seller_balance: accrued commission, cash_payouts (remittance), advances, goods, adjustments, net balance. Not customer debt and not Cash In. Ambiguous names must be clarified.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        seller_query: { type: 'string', description: 'Seller display name fragment.' },
+      },
+      required: ['seller_query'],
+    },
+  },
 ];
 
 const ALLOWED_TOOLS = new Set(ASSISTANT_TOOLS.map((t) => t.name));
@@ -114,6 +218,12 @@ export async function executeAssistantTool(
     if (name === 'get_stock') return jsonResult(await getStock(db, args));
     if (name === 'search_orders') return jsonResult(await searchOrders(db, args));
     if (name === 'get_order') return jsonResult(await getOrder(db, args));
+    if (name === 'list_open_debts') return jsonResult(await listOpenDebts(db, args));
+    if (name === 'list_pending_preorders') return jsonResult(await listPendingPreorders(db, args));
+    if (name === 'list_in_transit_transfers') return jsonResult(await listInTransit(db, args));
+    if (name === 'get_sales_for_period') return jsonResult(await getSalesForPeriod(db, args));
+    if (name === 'get_cash_in_for_period') return jsonResult(await getCashInForPeriod(db, args));
+    if (name === 'get_seller_balance') return jsonResult(await getSellerBalanceInfo(db, args));
   } catch (err) {
     const message = err instanceof Error ? err.message : 'db_error';
     return jsonResult({ error: 'database_error', message: capText(message, 200) });
@@ -155,7 +265,7 @@ async function getStock(db: SupabaseClient, args: ToolArgs) {
   const productIds = list.map((p) => p.id);
   const { data: inv, error: iErr } = await db
     .from('inventory')
-    .select('city_id, product_id, qty_on_hand')
+    .select('city_id, product_id, qty_on_hand, qty_reserved')
     .in('product_id', productIds)
     .in('city_id', cityIds);
   if (iErr) throw new Error(iErr.message);
@@ -166,10 +276,17 @@ async function getStock(db: SupabaseClient, args: ToolArgs) {
   for (const p of list) {
     const byCity = (inv || [])
       .filter((r) => r.product_id === p.id)
-      .map((r) => ({
-        city: cityName.get(r.city_id as string) || '—',
-        qty: Number(r.qty_on_hand || 0),
-      }))
+      .map((r) => {
+        const onHand = Number(r.qty_on_hand || 0);
+        const reserved = Number((r as { qty_reserved?: number }).qty_reserved || 0);
+        return {
+          city: cityName.get(r.city_id as string) || '—',
+          qty_on_hand: onHand,
+          qty_reserved: reserved,
+          qty_available: Math.max(0, onHand - reserved),
+          qty: onHand,
+        };
+      })
       .sort((a, b) => a.city.localeCompare(b.city, 'ru'));
     const total = byCity.reduce((s, r) => s + r.qty, 0);
     items.push({ product: p.name, unit: p.unit, total_qty: total, cities: byCity });
@@ -194,7 +311,7 @@ async function searchOrders(db: SupabaseClient, args: ToolArgs) {
   let q = db
     .from('orders')
     .select(
-      'order_number, created_at, total_sum, status, payment_type, city_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date, order_items(product_name_snapshot, qty, is_gift)'
+      'order_number, created_at, sold_at, total_sum, status, payment_type, city_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date, order_items(product_name_snapshot, qty, is_gift)'
     )
     .order('created_at', { ascending: false })
     .limit(80);
@@ -218,6 +335,8 @@ async function searchOrders(db: SupabaseClient, args: ToolArgs) {
   let rows = (data || []).map((row) => ({
     order_number: row.order_number,
     created_at: row.created_at,
+    sold_at: row.sold_at,
+    sale_at: row.sold_at || row.created_at,
     status: row.status,
     payment_type: row.payment_type,
     city: cityName.get(row.city_id as string) || '—',
@@ -251,4 +370,88 @@ async function getOrder(db: SupabaseClient, args: ToolArgs) {
   if ('error' in found) return found;
   if (!found.orders?.length) return { error: 'order_not_found', order_number: parsed };
   return { as_of: found.as_of, order: found.orders[0] };
+}
+
+async function listOpenDebts(db: SupabaseClient, args: ToolArgs) {
+  const sellerQuery = strArg(args, 'seller_query').toLowerCase();
+  const customerQuery = strArg(args, 'customer_query').toLowerCase();
+  const { data, error } = await db
+    .from('orders')
+    .select('order_number, total_sum, customer_name, seller_id, debt_status, created_at')
+    .eq('is_debt', true)
+    .eq('debt_status', 'active')
+    .order('created_at', { ascending: false })
+    .limit(40);
+  if (error) throw new Error(error.message);
+  const sellerIds = [...new Set((data || []).map((r) => r.seller_id).filter(Boolean))];
+  const names = new Map<string, string>();
+  if (sellerIds.length) {
+    const { data: profiles } = await db.from('profiles').select('id, display_name').in('id', sellerIds);
+    for (const p of profiles || []) names.set(p.id, String(p.display_name || ''));
+  }
+  let rows = (data || []).map((r) => ({
+    order_number: r.order_number,
+    total_sum: Number(r.total_sum || 0),
+    customer: r.customer_name || '—',
+    seller: names.get(r.seller_id) || '—',
+    created_at: r.created_at,
+    meaning: 'active_customer_debt_not_cash_in',
+  }));
+  if (sellerQuery) rows = rows.filter((r) => r.seller.toLowerCase().includes(sellerQuery));
+  if (customerQuery) rows = rows.filter((r) => r.customer.toLowerCase().includes(customerQuery));
+  return { as_of: new Date().toISOString(), count: rows.length, debts: rows };
+}
+
+async function listPendingPreorders(db: SupabaseClient, args: ToolArgs) {
+  const cityQuery = strArg(args, 'city_query').toLowerCase();
+  const cities = await loadCities(db);
+  const cityName = new Map(cities.map((c) => [c.id, c.name]));
+  let q = db
+    .from('orders')
+    .select('order_number, city_id, pickup_date, total_sum, preorder_status, created_at')
+    .eq('is_preorder', true)
+    .eq('preorder_status', 'pending')
+    .order('pickup_date', { ascending: true })
+    .limit(40);
+  if (cityQuery) {
+    const ids = cities.filter((c) => String(c.name || '').toLowerCase().includes(cityQuery)).map((c) => c.id);
+    if (!ids.length) return { error: 'city_not_found', city_query: cityQuery };
+    q = q.in('city_id', ids);
+  }
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return {
+    as_of: new Date().toISOString(),
+    meaning: 'pending_preorder_not_yet_issued',
+    orders: (data || []).map((r) => ({
+      order_number: r.order_number,
+      city: cityName.get(r.city_id as string) || '—',
+      pickup_date: r.pickup_date,
+      total_sum: Number(r.total_sum || 0),
+    })),
+  };
+}
+
+async function listInTransit(db: SupabaseClient, args: ToolArgs) {
+  const cityQuery = strArg(args, 'city_query').toLowerCase();
+  const cities = await loadCities(db);
+  const cityName = new Map(cities.map((c) => [c.id, c.name]));
+  const { data, error } = await db
+    .from('stock_transfers')
+    .select('transfer_number, status, from_city_id, to_city_id, created_at')
+    .eq('status', 'in_transit')
+    .order('created_at', { ascending: false })
+    .limit(40);
+  if (error) throw new Error(error.message);
+  let rows = (data || []).map((r) => ({
+    transfer_number: r.transfer_number,
+    from: cityName.get(r.from_city_id as string) || '—',
+    to: cityName.get(r.to_city_id as string) || '—',
+    status: r.status,
+    meaning: 'schematic_in_transit_not_gps',
+  }));
+  if (cityQuery) {
+    rows = rows.filter((r) => r.from.toLowerCase().includes(cityQuery) || r.to.toLowerCase().includes(cityQuery));
+  }
+  return { as_of: new Date().toISOString(), count: rows.length, transfers: rows };
 }

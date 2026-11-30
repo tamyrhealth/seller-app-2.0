@@ -266,6 +266,7 @@ export default function AdminStatsPage() {
             <h1 className="text-2xl font-bold text-gray-900">{t('stats.title')}</h1>
             <button
               type="button"
+              data-stats-export
               onClick={exportExcel}
               disabled={!stats || loading}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg font-medium disabled:opacity-50"
@@ -279,6 +280,7 @@ export default function AdminStatsPage() {
               <button
                 key={p.id}
                 type="button"
+                data-stats-preset={p.id}
                 onClick={() => setPreset(p.id)}
                 className={`px-3 py-1.5 rounded-full text-sm font-medium ${
                   preset === p.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-800 hover:bg-gray-200'

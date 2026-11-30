@@ -10,8 +10,18 @@ import { useAuth } from '@/lib/auth';
 import { useTranslation } from '@/lib/i18n';
 import { PRODUCT_CATALOG_SELECT, type Product } from '@/lib/types';
 import { FINANCE_COSTS_RPC } from '@/lib/adminFinance';
+import { WAC_SYSTEM_STATUS_RPC } from '@/lib/wacPurchaseLots';
+import {
+  parseWacCatalogCosts,
+  wacItemsByProduct,
+  WAC_CATALOG_COSTS_RPC,
+  type WacCatalogCostItem,
+} from '@/lib/wacCatalogCost';
+import { parseWacSystemStatus, type WacFinanceStatus } from '@/lib/wacFinance';
 import { runExclusive } from '@/lib/exclusiveAsync';
 import type { ProductCostRow } from '@/lib/productCost';
+import ProductCostCardView from '@/components/ProductCostCard';
+import { parseProductCostCard, PRODUCT_COST_CARD_RPC, type ProductCostCard } from '@/lib/productCostCard';
 import {
   applyCostTsv,
   canSubmitCostChanges,
@@ -70,6 +80,10 @@ export default function AdminProductCostsPage() {
   const [saving, setSaving] = useState(false);
   const [results, setResults] = useState<SaveRowResult[] | null>(null);
   const [saveMessage, setSaveMessage] = useState('');
+  const [wacStatus, setWacStatus] = useState<WacFinanceStatus>('preparing');
+  const [wacById, setWacById] = useState<Map<string, WacCatalogCostItem>>(new Map());
+  const [costCard, setCostCard] = useState<ProductCostCard | null>(null);
+  const [cardError, setCardError] = useState('');
 
   const load = useCallback(async () => {
     setLoadError('');
@@ -77,7 +91,13 @@ export default function AdminProductCostsPage() {
       .from('products')
       .select(PRODUCT_CATALOG_SELECT)
       .order('name');
-    const { data: costs, error: costErr } = await supabase.rpc(FINANCE_COSTS_RPC);
+    const [{ data: costs, error: costErr }, statusRes, wacRes] = await Promise.all([
+      supabase.rpc(FINANCE_COSTS_RPC),
+      supabase.rpc(WAC_SYSTEM_STATUS_RPC),
+      supabase.rpc(WAC_CATALOG_COSTS_RPC),
+    ]);
+    setWacStatus(parseWacSystemStatus(statusRes.error ? null : statusRes.data));
+    setWacById(wacItemsByProduct(parseWacCatalogCosts(wacRes.error ? null : wacRes.data).items));
     if (productErr) {
       setLoadError(productErr.message);
       setLoading(false);
@@ -135,6 +155,17 @@ export default function AdminProductCostsPage() {
       return { key: 'productCosts.statusUnchanged', className: 'text-gray-500' };
     }
     return { key: 'productCosts.statusSet', className: 'text-green-800' };
+  }
+
+  async function openCard(productId: string) {
+    setCardError('');
+    const { data, error } = await supabase.rpc(PRODUCT_COST_CARD_RPC, { p_product_id: productId });
+    if (error) {
+      setCardError(error.message);
+      setCostCard(null);
+      return;
+    }
+    setCostCard(parseProductCostCard(data));
   }
 
   function applyPaste() {
@@ -260,7 +291,7 @@ export default function AdminProductCostsPage() {
           {!isAdmin && profile ? <p className="text-red-700 mb-3">{t('productCosts.forbidden')}</p> : null}
 
           <p className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-3">
-            {t('productCosts.warnEstimate')}
+            {t(wacStatus === 'active' ? 'productCosts.warnWacActive' : 'productCosts.warnEstimate')}
           </p>
           <p className="text-sm text-gray-700 bg-gray-100 rounded-lg p-3 mb-4">{t('productCosts.notAtomic')}</p>
 
@@ -334,8 +365,10 @@ export default function AdminProductCostsPage() {
                     <th className="text-left p-2">{t('productCosts.colCategory')}</th>
                     <th className="text-left p-2">{t('productCosts.colUnit')}</th>
                     <th className="text-left p-2">{t('productCosts.colCurrent')}</th>
+                    {wacStatus === 'active' ? <th className="text-left p-2">{t('productCosts.colWac')}</th> : null}
                     <th className="text-left p-2">{t('productCosts.colNew')}</th>
                     <th className="text-left p-2">{t('productCosts.colStatus')}</th>
+                    <th className="text-left p-2">{t('productCosts.openCard')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -350,6 +383,18 @@ export default function AdminProductCostsPage() {
                         <td className="p-2">{row.category || '—'}</td>
                         <td className="p-2">{unitLabel(row.unit)}</td>
                         <td className="p-2">{showCost(row.baseline, t('productCosts.unset'))}</td>
+                        {wacStatus === 'active' ? (
+                          <td className="p-2">
+                            {(() => {
+                              const item = wacById.get(row.id);
+                              if (!item || item.source === 'none' || item.unitWac == null) return t('products.wacMissing');
+                              if (item.source === 'last_known') {
+                                return `${t('products.wacLastKnown')}: ${money(item.unitWac)}`;
+                              }
+                              return `${t('products.wacLive')}: ${money(item.unitWac)}`;
+                            })()}
+                          </td>
+                        ) : null}
                         <td className="p-2">
                           <input
                             inputMode="decimal"
@@ -361,10 +406,20 @@ export default function AdminProductCostsPage() {
                               setResults(null);
                             }}
                             placeholder={t('productCosts.unset')}
-                            className="w-28 px-2 py-1 border border-gray-300 rounded bg-white"
+                            disabled={wacStatus === 'active'}
+                            className="w-28 px-2 py-1 border border-gray-300 rounded bg-white disabled:bg-gray-100"
                           />
                         </td>
                         <td className={`p-2 ${status.className}`}>{t(status.key)}</td>
+                        <td className="p-2">
+                          <button
+                            type="button"
+                            className="text-sm text-blue-800 min-h-11"
+                            onClick={() => void openCard(row.id)}
+                          >
+                            {t('productCosts.openCard')}
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
@@ -445,6 +500,8 @@ export default function AdminProductCostsPage() {
             </div>
           ) : null}
 
+          {cardError ? <p className="text-sm text-red-700 mb-2">{cardError}</p> : null}
+          {costCard ? <ProductCostCardView card={costCard} onClose={() => setCostCard(null)} /> : null}
           {saveMessage ? <p className="text-sm font-medium text-gray-900 mb-2">{saveMessage}</p> : null}
           {results ? (
             <ul className="text-sm mb-8">

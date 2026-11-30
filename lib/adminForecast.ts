@@ -19,6 +19,7 @@ export type ForecastOrder = {
   id?: string | null;
   city_id?: string | null;
   created_at?: string | null;
+  sold_at?: string | null;
   status?: string | null;
   is_preorder?: boolean | null;
   preorder_status?: string | null;
@@ -208,9 +209,10 @@ export function getPhysicalDemandAt(order: ForecastOrder): Date | null {
     if (!fulfilled || Number.isNaN(fulfilled.getTime())) return null;
     return fulfilled;
   }
-  if (!order.created_at) return null;
-  const created = new Date(order.created_at);
-  return Number.isNaN(created.getTime()) ? null : created;
+  const saleRaw = order.sold_at || order.created_at;
+  if (!saleRaw) return null;
+  const sale = new Date(saleRaw);
+  return Number.isNaN(sale.getTime()) ? null : sale;
 }
 
 export function mergeForecastOrders(batches: ForecastOrder[][]): ForecastOrder[] {

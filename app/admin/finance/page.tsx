@@ -6,13 +6,14 @@ import NavAdmin from '@/components/NavAdmin';
 import TableScroll from '@/components/TableScroll';
 import { useTranslation } from '@/lib/i18n';
 import { supabase } from '@/lib/supabaseClient';
-import { getTodayLocalISO } from '@/lib/datetime';
+import { formatInstantAlmaty, formatYmdDmy, getTodayLocalISO } from '@/lib/datetime';
 import { fetchRecognizedWindow, fetchUnpaidDebts } from '@/lib/fetchAdminStatsOrders';
 import { summarizeUnpaidDebts, type StatsOrder } from '@/lib/adminStats';
 import { newClientOperationId, runExclusive } from '@/lib/exclusiveAsync';
 import { isSilentPageReload, markPageQueryPainted } from '@/lib/pageViewport';
 import {
   buildAdminFinance,
+  buildAdsCampaignRows,
   FINANCE_CARGO_CUSTOMS_CATEGORY,
   FINANCE_COSTS_RPC,
   FINANCE_EXPENSE_CATEGORIES,
@@ -51,19 +52,40 @@ import {
   financeProfitBreakdown,
   financeReliability,
   financeReliabilityLabelKey,
+  financeUnreliableReasons,
   financeWarningKey,
   expensesCompleteForPeriod,
   financeOpexKpi,
   sellerLiabilitySplit,
   periodExpenseJournalEmpty,
   ordersForCityView,
+  financeReportCsv,
   resolveFinanceRange,
   sortFinanceSellerRows,
   type FinanceKpi,
   type FinancePeriodMode,
   type FinanceSellerSort,
 } from '@/lib/adminFinanceView';
-import { buildCashInReport } from '@/lib/financeCashIn';
+import { buildCashInReport, type OrderPaymentRow } from '@/lib/financeCashIn';
+import { useAuth } from '@/lib/auth';
+import { formDraftKey } from '@/lib/formDraftStorage';
+import { useSessionFormDraft } from '@/lib/useSessionFormDraft';
+import {
+  emptyWacFinancePeriod,
+  parseWacFinancePeriod,
+  parseWacSystemStatus,
+  WAC_FINANCE_PERIOD_RPC,
+  WAC_SYSTEM_STATUS_RPC,
+  type WacFinancePeriod,
+  type WacFinanceStatus,
+} from '@/lib/wacFinance';
+import { filterFinanceProductRows, filterFinanceSellerRows } from '@/lib/wacFinanceReconcile';
+import {
+  emptyFinanceInboundCharges,
+  FINANCE_INBOUND_CHARGES_RPC,
+  parseFinanceInboundCharges,
+  type FinanceInboundCharges,
+} from '@/lib/financeInbound';
 import type { ProductCostRow } from '@/lib/productCost';
 import {
   CartesianGrid,
@@ -108,7 +130,7 @@ function KpiCard({
   return (
     <div className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
       <p className="text-[11px] leading-4 text-slate-500">{label}</p>
-      <p className="mt-1 break-words text-lg font-semibold tabular-nums tracking-tight text-slate-900 sm:text-xl">
+      <p className="mt-1 break-words text-lg font-semibold tabular-money tracking-tight text-slate-900 sm:text-xl">
         {value}
       </p>
       {hint ? <p className="mt-0.5 text-[11px] leading-4 text-slate-500">{hint}</p> : null}
@@ -148,6 +170,11 @@ type ExpenseForm = {
   amount: string;
   cityId: string;
   comment: string;
+  paidAt: string;
+  periodStart: string;
+  periodEnd: string;
+  recurring: boolean;
+  campaign: string;
 };
 
 const emptyForm = (today: string): ExpenseForm => ({
@@ -156,15 +183,23 @@ const emptyForm = (today: string): ExpenseForm => ({
   amount: '',
   cityId: '',
   comment: '',
+  paidAt: '',
+  periodStart: '',
+  periodEnd: '',
+  recurring: false,
+  campaign: '',
 });
 
 export default function AdminFinancePage() {
   const { t } = useTranslation();
+  const { profile } = useAuth();
   const today = getTodayLocalISO('Asia/Almaty');
   const [mode, setMode] = useState<FinancePeriodMode>('thisMonth');
   const [customFrom, setCustomFrom] = useState(today);
   const [customTo, setCustomTo] = useState(today);
   const [cityId, setCityId] = useState<string | 'all'>('all');
+  const [sellerFilter, setSellerFilter] = useState<string | 'all'>('all');
+  const [productFilter, setProductFilter] = useState<string | 'all'>('all');
   const [sellerSort, setSellerSort] = useState<FinanceSellerSort>('gross');
   const [cities, setCities] = useState<{ id: string; name: string }[]>([]);
   const [sellers, setSellers] = useState<{ id: string; display_name: string | null }[]>([]);
@@ -181,15 +216,26 @@ export default function AdminFinancePage() {
   const [sellerPnl, setSellerPnl] = useState<SellerFinancePnl | null>(null);
   const [sellerPnlStatus, setSellerPnlStatus] = useState<SellerPnlStatus>('skipped');
   const [sellerPnlError, setSellerPnlError] = useState<string | null>(null);
+  const [wacStatus, setWacStatus] = useState<WacFinanceStatus>('preparing');
+  const [wacPeriod, setWacPeriod] = useState<WacFinancePeriod | null>(null);
+  const [inbound, setInbound] = useState<FinanceInboundCharges>(emptyFinanceInboundCharges);
+  const [payments, setPayments] = useState<OrderPaymentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [confirmedExpensePeriod, setConfirmedExpensePeriod] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseForm>(() => emptyForm(today));
+  useSessionFormDraft({
+    key: profile?.id ? formDraftKey({ userId: profile.id, role: 'admin', form: 'finance-expense' }) : null,
+    snapshot: form,
+    isEmpty: (value) => !value.amount.trim() && !value.comment.trim() && !value.campaign.trim(),
+    apply: setForm,
+  });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<string | 'all'>('all');
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [historyRows, setHistoryRows] = useState<FinanceExpenseEventRow[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -256,7 +302,19 @@ export default function AdminFinancePage() {
 
   useEffect(() => {
     if (!editingId) operationIdRef.current = newClientOperationId();
-  }, [form.date, form.category, form.amount, form.cityId, form.comment, editingId]);
+  }, [
+    form.date,
+    form.category,
+    form.amount,
+    form.cityId,
+    form.comment,
+    form.paidAt,
+    form.periodStart,
+    form.periodEnd,
+    form.recurring,
+    form.campaign,
+    editingId,
+  ]);
 
   useEffect(() => {
     if (!spec) {
@@ -269,7 +327,7 @@ export default function AdminFinancePage() {
     setError(null);
     (async () => {
       try {
-        const [rev, costRes, expRes, pnlRes] = await Promise.all([
+        const [rev, costRes, expRes, pnlRes, wacStatusRes, wacFinRes, inboundRes, payRes] = await Promise.all([
           fetchRecognizedWindow(spec.range),
           supabase.rpc(FINANCE_COSTS_RPC),
           supabase.rpc(FINANCE_EXPENSES_LIST_RPC, {
@@ -281,6 +339,21 @@ export default function AdminFinancePage() {
             p_from: spec.fromYmd,
             p_to: spec.toYmd,
           }),
+          supabase.rpc(WAC_SYSTEM_STATUS_RPC),
+          supabase.rpc(WAC_FINANCE_PERIOD_RPC, {
+            p_from: spec.fromYmd,
+            p_to: spec.toYmd,
+          }),
+          supabase.rpc(FINANCE_INBOUND_CHARGES_RPC, {
+            p_from: spec.fromYmd,
+            p_to: spec.toYmd,
+          }),
+          supabase
+            .from('order_payments')
+            .select('id, order_id, paid_at, amount, method, kind')
+            .gte('paid_at', spec.range.from.toISOString())
+            .lt('paid_at', spec.range.toNext.toISOString())
+            .order('paid_at', { ascending: true }),
         ]);
         if (cancelled) return;
         if (rev.error) {
@@ -317,6 +390,15 @@ export default function AdminFinancePage() {
         setSellerPnl(pnlParsed.pnl);
         setSellerPnlStatus(pnlParsed.status);
         setSellerPnlError(pnlParsed.status === 'connected' ? null : rpcMessage(pnlRes.error) || 'seller-pnl');
+        const nextWac = parseWacSystemStatus(wacStatusRes.error ? null : wacStatusRes.data);
+        setWacStatus(nextWac);
+        setWacPeriod(
+          wacFinRes.error ? emptyWacFinancePeriod(nextWac) : parseWacFinancePeriod(wacFinRes.data, nextWac)
+        );
+        setInbound(
+          inboundRes.error ? emptyFinanceInboundCharges() : parseFinanceInboundCharges(inboundRes.data)
+        );
+        setPayments(((payRes.data || []) as OrderPaymentRow[]) || []);
         setLoading(false);
         markPageQueryPainted(periodKey, paintedPeriodRef);
       } catch (err) {
@@ -373,6 +455,8 @@ export default function AdminFinancePage() {
       sellerPnl,
       sellerPnlStatus,
       cityScoped: cityId !== 'all',
+      wacStatus,
+      wacPeriod,
     });
   }, [
     spec,
@@ -390,18 +474,31 @@ export default function AdminFinancePage() {
     expensesComplete,
     sellerPnl,
     sellerPnlStatus,
+    wacStatus,
+    wacPeriod,
   ]);
 
   const sellerRows = useMemo(
-    () => (report ? sortFinanceSellerRows(report.sellerRows, sellerSort) : []),
-    [report, sellerSort]
+    () =>
+      report
+        ? filterFinanceSellerRows(sortFinanceSellerRows(report.sellerRows, sellerSort), sellerFilter)
+        : [],
+    [report, sellerSort, sellerFilter]
+  );
+  const productRows = useMemo(
+    () => (report ? filterFinanceProductRows(report.productRows, productFilter) : []),
+    [report, productFilter]
   );
 
   const companyExpenses = useMemo(() => expensesForCityView(expenses, cityId).companyExpenses, [expenses, cityId]);
   const cashIn = useMemo(() => {
     if (!spec) return null;
-    return buildCashInReport(ordersForCityView(orders, cityId), spec.range);
-  }, [spec, orders, cityId]);
+    const cityOrders = ordersForCityView(orders, cityId);
+    const cityIds = new Set(cityOrders.map((o) => o.id).filter(Boolean) as string[]);
+    const cityPays =
+      cityId === 'all' ? payments : payments.filter((p) => cityIds.has(p.order_id));
+    return buildCashInReport(cityOrders, spec.range, cityPays);
+  }, [spec, orders, cityId, payments]);
 
   const daily = useMemo(() => {
     if (!spec || !report) return [];
@@ -416,9 +513,23 @@ export default function AdminFinancePage() {
 
   const journal = useMemo(() => {
     const live = expenses.filter((e) => !e.deleted_at);
-    if (cityId === 'all') return live;
-    return live.filter((e) => e.city_id === cityId || !e.city_id);
-  }, [expenses, cityId]);
+    const byCity =
+      cityId === 'all' ? live : live.filter((e) => e.city_id === cityId || !e.city_id);
+    if (categoryFilter === 'all') return byCity;
+    return byCity.filter((e) => String(e.category || '') === categoryFilter);
+  }, [expenses, cityId, categoryFilter]);
+
+  const adsRows = useMemo(() => {
+    if (!spec) return [];
+    return buildAdsCampaignRows({
+      orders: ordersForCityView(orders, cityId),
+      expenses: expensesForCityView(expenses, cityId).pnlExpenses,
+      fromYmd: spec.fromYmd,
+      toYmd: spec.toYmd,
+    });
+  }, [spec, orders, expenses, cityId]);
+
+  const cityDirect = report?.cityRows.find((row) => cityId !== 'all' && row.cityId === cityId) || null;
 
   function kpiText(kpi: FinanceKpi, asPercent = false): string {
     if (kpi.kind === 'unavailable' || kpi.amount == null) return t('finance.unavailable');
@@ -475,6 +586,11 @@ export default function AdminFinancePage() {
       p_amount: amount,
       p_city_id: form.cityId ? form.cityId : null,
       p_comment: form.comment.trim() ? form.comment.trim() : null,
+      p_paid_at: form.paidAt || null,
+      p_period_start: form.periodStart || null,
+      p_period_end: form.periodEnd || null,
+      p_is_recurring: form.recurring,
+      p_campaign_name: form.campaign.trim() ? form.campaign.trim() : null,
     };
     const op = operationIdRef.current;
     const key = editingId ? `finance-update:${editingId}` : `finance-create:${op}`;
@@ -541,6 +657,11 @@ export default function AdminFinancePage() {
       amount: String(row.amount ?? ''),
       cityId: row.city_id ? String(row.city_id) : '',
       comment: row.comment ? String(row.comment) : '',
+      paidAt: String(row.paid_at || '').slice(0, 10),
+      periodStart: String(row.period_start || '').slice(0, 10),
+      periodEnd: String(row.period_end || '').slice(0, 10),
+      recurring: row.is_recurring === true,
+      campaign: row.campaign_name ? String(row.campaign_name) : '',
     });
     setFormError(null);
   }
@@ -568,10 +689,14 @@ export default function AdminFinancePage() {
               'seller_missing_rate',
               'seller_pnl_unavailable',
               'seller_goods_zero_cost',
+              'wac_cogs_snapshots_only',
+              'wac_adjust_write_up_not_income',
+              'wac_true_up_catch_up',
             ]
         ).includes(code)
       )
     : [];
+  const unreliableReasons = report ? financeUnreliableReasons(report) : [];
   const companyPnl = Boolean(report && !report.cityScoped);
 
   return (
@@ -591,7 +716,7 @@ export default function AdminFinancePage() {
                   key={p.id}
                   type="button"
                   onClick={() => setMode(p.id)}
-                  className={`rounded-lg px-3 py-1.5 text-sm ${
+                  className={`min-h-11 rounded-lg px-3 py-2 text-sm ${
                     mode === p.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'
                   }`}
                 >
@@ -599,6 +724,41 @@ export default function AdminFinancePage() {
                 </button>
               ))}
             </div>
+            {report && spec ? (
+              <button
+                type="button"
+                className="min-h-11 rounded-lg bg-white px-3 py-2 text-sm text-slate-700 ring-1 ring-slate-200"
+                onClick={() => {
+                  const refunds = (payments || []).reduce((sum, p) => {
+                    const at = new Date(p.paid_at);
+                    if (Number.isNaN(at.getTime()) || at < spec.range.from || at >= spec.range.toNext) return sum;
+                    if (p.kind === 'refund' || p.kind === 'reversal') return sum + Number(p.amount || 0);
+                    return sum;
+                  }, 0);
+                  const csv = financeReportCsv({
+                    fromYmd: spec.fromYmd,
+                    toYmd: spec.toYmd,
+                    revenue: report.revenue,
+                    cashIn: cashIn?.cashIn || 0,
+                    cashRefunds: refunds,
+                    receivables: cashIn?.receivables || 0,
+                    commission: report.commissionAccrual,
+                    cogs: report.salesCogs,
+                    profit: report.computedNetProfit,
+                    inventoryValue: report.purchaseInventoryValue,
+                    sellerLiability: report.sellerLiability,
+                  });
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = `finance-${spec.fromYmd}-${spec.toYmd}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(a.href);
+                }}
+              >
+                {t('finance.exportCsv')}
+              </button>
+            ) : null}
             {mode === 'custom' ? (
               <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap">
                 <label className="min-w-0 text-sm text-slate-600">
@@ -622,6 +782,21 @@ export default function AdminFinancePage() {
               </div>
             ) : null}
             <label className="block text-sm text-slate-600">
+              {t('finance.filterCategory')}
+              <select
+                className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value === 'all' ? 'all' : e.target.value)}
+              >
+                <option value="all">{t('admin.allCities')}</option>
+                {FINANCE_EXPENSE_CATEGORIES.map((code) => (
+                  <option key={code} value={code}>
+                    {catLabel(code)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm text-slate-600">
               {t('common.city')}
               <select
                 className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
@@ -636,7 +811,38 @@ export default function AdminFinancePage() {
                 ))}
               </select>
             </label>
+            <label className="block text-sm text-slate-600">
+              {t('finance.filterSeller')}
+              <select
+                className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
+                value={sellerFilter}
+                onChange={(e) => setSellerFilter(e.target.value === 'all' ? 'all' : e.target.value)}
+              >
+                <option value="all">{t('finance.filterAllSellers')}</option>
+                {sellers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {(s.display_name || '').trim() || s.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm text-slate-600">
+              {t('finance.filterProduct')}
+              <select
+                className="ml-2 rounded-lg border border-slate-200 bg-white px-2 py-1.5"
+                value={productFilter}
+                onChange={(e) => setProductFilter(e.target.value === 'all' ? 'all' : e.target.value)}
+              >
+                <option value="all">{t('finance.filterAllProducts')}</option>
+                {(report?.productRows || []).map((row) => (
+                  <option key={row.productId} value={row.productId}>
+                    {row.name}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
+          <p className="mt-2 text-xs text-slate-500">{t('finance.filterCompanyTotal')}</p>
 
           {loading ? (
             <FinanceSkeleton />
@@ -704,22 +910,104 @@ export default function AdminFinancePage() {
                 </p>
               ) : null}
 
-              {reviewWarnings.length || journalEmpty ? (
+              {reviewWarnings.length || unreliableReasons.length || journalEmpty ? (
                 <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
-                  {reviewWarnings.map((code) => (
+                  {[...new Set([...reviewWarnings, ...unreliableReasons])].map((code) => (
                     <p key={code}>{t(financeWarningKey(code) as 'finance.cogsMissing')}</p>
                   ))}
                   {journalEmpty && !report.expensesComplete ? <p>{t('finance.warnJournalEmpty')}</p> : null}
                 </div>
               ) : null}
 
-              <Section title={t('finance.profitAndCash')} hint={t('finance.profitAndCashHint')}>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <Section title={t('finance.summaryTitle')} hint={t('finance.profitAndCashHint')}>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-3">
                   <KpiCard label={t('finance.revenue')} value={`${formatMoney(report.revenue)} ₸`} />
                   <KpiCard
+                    label={t('finance.salesCogs')}
+                    value={kpiText(cogsKpi)}
+                    hint={kpiHint(cogsKpi, t(financeCogsHintKey(report)))}
+                  />
+                  <KpiCard label={t('finance.gross')} value={kpiText(grossKpi)} hint={kpiHint(grossKpi)} />
+                  {companyPnl ? (
+                    <KpiCard
+                      label={t('finance.commissionAccrual')}
+                      value={`${formatMoney(report.commissionAccrual)} ₸`}
+                      hint={
+                        [
+                          report.missingRateCount > 0
+                            ? `${t('finance.missingRateAmount')}: ${report.missingRateCount}`
+                            : '',
+                          report.historicalCommissionAnalytics > 0
+                            ? `${t('finance.historicalCommissionHint')}: ${formatMoney(report.historicalCommissionAnalytics)} ₸`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || undefined
+                      }
+                    />
+                  ) : (
+                    <KpiCard
+                      label={t('finance.cityCommission')}
+                      value={`${formatMoney(cityDirect?.cityCommissionAccrual || 0)} ₸`}
+                    />
+                  )}
+                  {companyPnl ? (
+                    <KpiCard
+                      label={t('finance.profitAfterCommission')}
+                      value={
+                        report.profitAfterCommission == null
+                          ? t('finance.unavailable')
+                          : `${formatMoney(report.profitAfterCommission)} ₸`
+                      }
+                    />
+                  ) : (
+                    <KpiCard
+                      label={t('finance.cityDirectProfit')}
+                      value={
+                        cityDirect?.profitAfterDirect == null
+                          ? t('finance.unavailable')
+                          : `${formatMoney(cityDirect.profitAfterDirect)} ₸`
+                      }
+                    />
+                  )}
+                  <KpiCard
+                    label={report.cityScoped ? t('finance.cityOpex') : t('finance.otherOpex')}
+                    value={opexText(opexKpi)}
+                    hint={kpiHint(opexKpi, journalEmpty && !report.expensesComplete ? t('finance.expensesMayBeMissing') : undefined)}
+                  />
+                  {companyPnl ? (
+                    <KpiCard label={t(financeNetLabelKey(netKpi))} value={kpiText(netKpi)} hint={kpiHint(netKpi)} />
+                  ) : (
+                    <KpiCard
+                      label={t('finance.net')}
+                      value={t('finance.unavailable')}
+                      hint={t('finance.cityOperational')}
+                    />
+                  )}
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <KpiCard label={t('finance.orderCount')} value={formatCount(report.recognizedOrderCount)} />
+                  <KpiCard label={t('finance.avgCheck')} value={`${formatMoney(report.averageCheck)} ₸`} />
+                  {companyPnl ? (
+                    <KpiCard label={t('finance.margin')} value={kpiText(marginKpi, true)} hint={kpiHint(marginKpi)} />
+                  ) : null}
+                </div>
+              </Section>
+
+              <Section title={t('finance.profitAndCash')} hint={t('finance.profitAndCashHint')}>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <KpiCard
                     label={t('finance.cashIn')}
-                    value={t('finance.cashInIncomplete')}
-                    hint={t('finance.cashInIncompleteHint')}
+                    value={
+                      cashIn && cashIn.quality === 'incomplete'
+                        ? t('finance.cashInIncomplete')
+                        : `${formatMoney(cashIn?.cashIn || 0)} ₸`
+                    }
+                    hint={
+                      cashIn?.inflowsIncomplete
+                        ? t('finance.cashInIncompleteHint')
+                        : t('finance.cashInLedgerHint')
+                    }
                   />
                   <KpiCard
                     label={t('finance.debtCollections')}
@@ -738,70 +1026,39 @@ export default function AdminFinancePage() {
                       hint={t('finance.settlementsHint')}
                     />
                   ) : null}
-                  <KpiCard
-                    label={report.cityScoped ? t('finance.cityOpex') : t('finance.otherOpex')}
-                    value={opexText(opexKpi)}
-                    hint={kpiHint(opexKpi, journalEmpty && !report.expensesComplete ? t('finance.expensesMayBeMissing') : undefined)}
-                  />
-                  {companyPnl ? (
-                    <KpiCard label={t(financeNetLabelKey(netKpi))} value={kpiText(netKpi)} hint={kpiHint(netKpi)} />
-                  ) : (
+                  {(cashIn?.unpostedCashConfirmCount || 0) > 0 ? (
                     <KpiCard
-                      label={t('finance.net')}
-                      value={t('finance.unavailable')}
-                      hint={t('finance.cityOperational')}
+                      label={t('finance.unpostedConfirms')}
+                      value={`${formatMoney(cashIn?.unpostedCashConfirms || 0)} ₸`}
+                      hint={t('finance.unpostedConfirmsHint')}
                     />
-                  )}
+                  ) : null}
                 </div>
+                {cashIn && cashIn.payments.length > 0 ? (
+                  <TableScroll className="mt-3 max-h-56">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr>
+                          <th>{t('finance.payAt')}</th>
+                          <th>{t('finance.payOrder')}</th>
+                          <th>{t('finance.payAmount')}</th>
+                          <th>{t('finance.payRemain')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cashIn.payments.map((p, i) => (
+                          <tr key={`${p.orderId}-${p.paidAt}-${i}`}>
+                            <td>{formatInstantAlmaty(p.paidAt)}</td>
+                            <td className="font-mono text-xs">{p.orderNumber || p.orderId.slice(0, 8)}</td>
+                            <td>{formatMoney(p.amount)} ₸</td>
+                            <td>{p.remainingDebt == null ? '—' : `${formatMoney(p.remainingDebt)} ₸`}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </TableScroll>
+                ) : null}
               </Section>
-
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <KpiCard label={t('finance.revenue')} value={`${formatMoney(report.revenue)} ₸`} />
-                <KpiCard
-                  label={t('finance.salesCogs')}
-                  value={kpiText(cogsKpi)}
-                  hint={kpiHint(cogsKpi, t(financeCogsHintKey(report)))}
-                />
-                <KpiCard label={t('finance.gross')} value={kpiText(grossKpi)} hint={kpiHint(grossKpi)} />
-                {companyPnl ? (
-                  <>
-                    <KpiCard
-                      label={t('finance.commissionAccrual')}
-                      value={`${formatMoney(report.commissionAccrual)} ₸`}
-                    />
-                    <KpiCard
-                      label={t('finance.commissionReversal')}
-                      value={`${formatMoney(report.commissionReversal)} ₸`}
-                    />
-                    <KpiCard
-                      label={t('finance.goodsIssueCogs')}
-                      value={`${formatMoney(report.goodsIssueCogs)} ₸`}
-                    />
-                    <KpiCard
-                      label={t('finance.goodsCreditAdj')}
-                      value={`${formatMoney(report.goodsSettlementCredit)} ₸`}
-                      hint={t('finance.goodsCreditHint')}
-                    />
-                  </>
-                ) : null}
-                <KpiCard
-                  label={report.cityScoped ? t('finance.cityOpex') : t('finance.otherOpex')}
-                  value={opexText(opexKpi)}
-                  hint={kpiHint(opexKpi, journalEmpty && !report.expensesComplete ? t('finance.expensesMayBeMissing') : undefined)}
-                />
-                {companyPnl ? (
-                  <KpiCard label={t(financeNetLabelKey(netKpi))} value={kpiText(netKpi)} hint={kpiHint(netKpi)} />
-                ) : (
-                  <KpiCard label={t('finance.net')} value={t('finance.unavailable')} hint={t('finance.cityOperational')} />
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <KpiCard label={t('finance.orderCount')} value={formatCount(report.recognizedOrderCount)} />
-                <KpiCard label={t('finance.avgCheck')} value={`${formatMoney(report.averageCheck)} ₸`} />
-                {companyPnl ? (
-                  <KpiCard label={t('finance.margin')} value={kpiText(marginKpi, true)} hint={kpiHint(marginKpi)} />
-                ) : null}
-              </div>
 
               {companyPnl ? (
                 <>
@@ -950,12 +1207,75 @@ export default function AdminFinancePage() {
                   )}
                 </Section>
 
-                <Section title={t('finance.cargoTitle')} hint={t('finance.cargoHint')}>
-                  <p className="text-2xl font-semibold tabular-nums text-slate-900">
-                    {formatMoney(report.cargoCustomsExpenses)} ₸
-                  </p>
+                <Section
+                  title={t('finance.cargoTitle')}
+                  hint={t(report.wacStatus === 'active' ? 'finance.cargoHintWac' : 'finance.cargoHint')}
+                >
+                  {inbound.hasLotDetail ? (
+                    <div className="space-y-2 text-sm">
+                      <div className="flex justify-between gap-3">
+                        <span className="text-slate-600">{t('finance.cargoInCogs')}</span>
+                        <span className="tabular-nums">{formatMoney(inbound.cargoInCogs)} ₸</span>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <span className="text-slate-600">{t('finance.dutyInCogs')}</span>
+                        <span className="tabular-nums">{formatMoney(inbound.dutyInCogs)} ₸</span>
+                      </div>
+                      {inbound.otherInCogs ? (
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-600">{t('finance.otherInCogs')}</span>
+                          <span className="tabular-nums">{formatMoney(inbound.otherInCogs)} ₸</span>
+                        </div>
+                      ) : null}
+                      <p className="text-xs text-slate-500">
+                        {t('finance.inboundLots')}: {inbound.receivedLotCount}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-700">{t('finance.noInboundDetail')}</p>
+                  )}
+                  <div className="mt-3 border-t border-slate-100 pt-3">
+                    <p className="text-xs text-slate-500">{t('finance.cargoPeriodOpex')}</p>
+                    <p className="text-lg font-semibold tabular-nums text-slate-900">
+                      {formatMoney(report.cargoCustomsExpenses)} ₸
+                    </p>
+                  </div>
                 </Section>
               </div>
+
+              {report.wacStatus === 'active' ? (
+                <Section title={t('finance.wacInventoryTitle')} hint={t('finance.wacInventoryHint')}>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <KpiCard
+                      label={t('finance.wacPurchases')}
+                      value={`${formatMoney(report.purchaseInventoryValue)} ₸`}
+                      hint={t('finance.wacPurchasesNotCogs')}
+                    />
+                    <KpiCard
+                      label={t('finance.wacAdjustUp')}
+                      value={`${formatMoney(report.stockAdjustWriteUp)} ₸`}
+                      hint={t('finance.wacAdjustNotIncome')}
+                    />
+                    <KpiCard
+                      label={t('finance.wacAdjustDown')}
+                      value={`${formatMoney(report.stockAdjustWriteDown)} ₸`}
+                    />
+                    <KpiCard
+                      label={t('finance.trueUpInventoryDelta')}
+                      value={`${formatMoney(report.stockTrueUpInventory)} ₸`}
+                      hint={t('finance.wacTrueUpPool')}
+                    />
+                    <KpiCard
+                      label={t('finance.trueUpSoldDelta')}
+                      value={`${formatMoney(report.stockTrueUpSoldCogs)} ₸`}
+                      hint={t('finance.wacTrueUpCatchUp')}
+                    />
+                  </div>
+                  {report.warnings.includes('wac_true_up_later_purchase') ? (
+                    <p className="mt-3 text-sm text-amber-900">{t('finance.wacTrueUpLaterPurchase')}</p>
+                  ) : null}
+                </Section>
+              ) : null}
 
               <Section title={t('finance.companyTitle')} hint={t('finance.companyHint')}>
                 {companyExpenses.filter((row) => row.category !== FINANCE_CARGO_CUSTOMS_CATEGORY).length === 0 ? (
@@ -967,7 +1287,7 @@ export default function AdminFinancePage() {
                       .map((row) => (
                       <li key={String(row.id)} className="flex justify-between gap-3 py-2">
                         <span className="truncate text-slate-700">
-                          {String(row.expense_date).slice(0, 10)} · {catLabel(String(row.category))}
+                          {formatYmdDmy(String(row.expense_date).slice(0, 10))} · {catLabel(String(row.category))}
                           {row.comment ? ` · ${row.comment}` : ''}
                         </span>
                         <span className="shrink-0 tabular-nums">{formatMoney(Number(row.amount))} ₸</span>
@@ -977,7 +1297,10 @@ export default function AdminFinancePage() {
                 )}
               </Section>
 
-              <Section title={t('finance.byCity')}>
+              <Section
+                title={t('finance.byCity')}
+                hint={report.wacStatus === 'active' ? t('finance.companyStockExcluded') : undefined}
+              >
                 {report.cityRows.length === 0 ? (
                   <p className="text-sm text-slate-500">{t('finance.empty')}</p>
                 ) : (
@@ -987,8 +1310,10 @@ export default function AdminFinancePage() {
                         <tr>
                           <th className="pb-2 font-medium">{t('common.city')}</th>
                           <th className="pb-2 text-right font-medium">{t('finance.revenue')}</th>
-                          <th className="pb-2 text-right font-medium">{t('finance.cityProfit')}</th>
+                          <th className="pb-2 text-right font-medium">{t('finance.cityCogs')}</th>
+                          <th className="pb-2 text-right font-medium">{t('finance.cityCommission')}</th>
                           <th className="pb-2 text-right font-medium">{t('finance.cityOpex')}</th>
+                          <th className="pb-2 text-right font-medium">{t('finance.cityDirectProfit')}</th>
                           <th className="pb-2 text-right font-medium" title={t('finance.cityNetHint')}>
                             {t('finance.cityNet')}
                           </th>
@@ -999,12 +1324,14 @@ export default function AdminFinancePage() {
                           <tr key={row.cityId}>
                             <td className="py-2">{row.cityName}</td>
                             <td className="py-2 text-right tabular-nums">{formatMoney(row.revenue)} ₸</td>
-                            <td className="py-2 text-right tabular-nums">
-                              {row.estimatedGrossProfit == null
-                                ? t('finance.unavailable')
-                                : `${formatMoney(row.estimatedGrossProfit)} ₸`}
-                            </td>
+                            <td className="py-2 text-right tabular-nums">{formatMoney(row.cogsKnown)} ₸</td>
+                            <td className="py-2 text-right tabular-nums">{formatMoney(row.cityCommissionAccrual)} ₸</td>
                             <td className="py-2 text-right tabular-nums">{formatMoney(row.cityOperatingExpenses)} ₸</td>
+                            <td className="py-2 text-right tabular-nums">
+                              {row.profitAfterDirect == null
+                                ? t('finance.unavailable')
+                                : `${formatMoney(row.profitAfterDirect)} ₸`}
+                            </td>
                             <td className="py-2 text-right tabular-nums">
                               {row.estimatedNetProfit == null
                                 ? t('finance.unavailable')
@@ -1081,7 +1408,7 @@ export default function AdminFinancePage() {
               </Section>
 
               <Section title={t('finance.byProduct')}>
-                {report.productRows.length === 0 ? (
+                {productRows.length === 0 ? (
                   <p className="text-sm text-slate-500">{t('finance.empty')}</p>
                 ) : (
                   <TableScroll>
@@ -1096,7 +1423,7 @@ export default function AdminFinancePage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {report.productRows.map((row) => (
+                        {productRows.map((row) => (
                           <tr key={row.productId}>
                             <td className="py-2">{row.name}</td>
                             <td className="py-2 text-right tabular-nums">{row.qtySold}</td>
@@ -1106,6 +1433,37 @@ export default function AdminFinancePage() {
                               {row.estimatedGrossProfit == null
                                 ? t('finance.unavailable')
                                 : `${formatMoney(row.estimatedGrossProfit)} ₸`}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </TableScroll>
+                )}
+              </Section>
+
+              <Section title={t('finance.adsTitle')} hint={t('finance.adsHint')}>
+                {adsRows.length === 0 ? (
+                  <p className="text-sm text-slate-500">{t('finance.emptyExpenses')}</p>
+                ) : (
+                  <TableScroll>
+                    <table className="w-full min-w-[560px] text-left text-sm">
+                      <thead className="text-xs text-slate-500">
+                        <tr>
+                          <th className="pb-2 font-medium">{t('finance.campaign')}</th>
+                          <th className="pb-2 text-right font-medium">{t('finance.adsBudget')}</th>
+                          <th className="pb-2 text-right font-medium">{t('finance.adsSalesWindow')}</th>
+                          <th className="pb-2 font-medium">{t('finance.adsUnattributed')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {adsRows.map((row) => (
+                          <tr key={row.expenseId}>
+                            <td className="py-2">{row.campaignName || '—'}</td>
+                            <td className="py-2 text-right tabular-nums">{formatMoney(row.budget)} ₸</td>
+                            <td className="py-2 text-right tabular-nums">{formatMoney(row.salesInWindow)} ₸</td>
+                            <td className="py-2 text-xs text-slate-500">
+                              {row.roiReliable ? t('finance.adsUnattributed') : t('finance.adsUnreliable')}
                             </td>
                           </tr>
                         ))}
@@ -1143,6 +1501,7 @@ export default function AdminFinancePage() {
                   <label className="text-sm text-slate-600">
                     {t('finance.amountTenge')}
                     <input
+                      data-finance-amount
                       type="number"
                       min="0.01"
                       step="0.01"
@@ -1165,6 +1524,49 @@ export default function AdminFinancePage() {
                         </option>
                       ))}
                     </select>
+                  </label>
+                  <label className="text-sm text-slate-600">
+                    {t('finance.paidAt')}
+                    <input
+                      type="date"
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                      value={form.paidAt}
+                      onChange={(e) => setForm({ ...form, paidAt: e.target.value })}
+                    />
+                  </label>
+                  <label className="text-sm text-slate-600">
+                    {t('finance.periodStart')}
+                    <input
+                      type="date"
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                      value={form.periodStart}
+                      onChange={(e) => setForm({ ...form, periodStart: e.target.value })}
+                    />
+                  </label>
+                  <label className="text-sm text-slate-600">
+                    {t('finance.periodEnd')}
+                    <input
+                      type="date"
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                      value={form.periodEnd}
+                      onChange={(e) => setForm({ ...form, periodEnd: e.target.value })}
+                    />
+                  </label>
+                  <label className="text-sm text-slate-600">
+                    {t('finance.campaign')}
+                    <input
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2"
+                      value={form.campaign}
+                      onChange={(e) => setForm({ ...form, campaign: e.target.value })}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={form.recurring}
+                      onChange={(e) => setForm({ ...form, recurring: e.target.checked })}
+                    />
+                    {t('finance.recurring')}
                   </label>
                   <label className="text-sm text-slate-600 sm:col-span-2">
                     {t('finance.comment')}
@@ -1270,7 +1672,7 @@ export default function AdminFinancePage() {
                           <span className="font-medium text-slate-800">
                             {t(`finance.event.${ev.action || 'update'}` as 'finance.event.update')}
                           </span>{' '}
-                          · {ev.created_at ? new Date(ev.created_at).toLocaleString('ru-KZ') : ''}
+                          · {ev.created_at ? formatInstantAlmaty(ev.created_at) : ''}
                         </li>
                       ))}
                     </ul>

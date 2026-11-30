@@ -4,6 +4,14 @@ import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
 import { sessionScrollStore } from '@/lib/uiStorage';
+import {
+  isKeyboardOpen,
+  isMobileLayout,
+  isTextEntryTarget,
+  nearestScrollParent,
+  nextBaselineHeight,
+  scrollDeltaToReveal,
+} from '@/lib/keyboardViewport';
 
 function scrollKey(userId: string, path: string) {
   return `tamyr.scroll.v1.${userId}.${path}`;
@@ -24,9 +32,7 @@ export default function ClientUiStability() {
   const pathname = usePathname() || '/';
   const { profile } = useAuth();
   const userId = profile?.id;
-  const pathRef = useRef(pathname);
   const skipRestoreRef = useRef(false);
-  pathRef.current = pathname;
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('scrollRestoration' in window.history)) return;
@@ -35,19 +41,69 @@ export default function ClientUiStability() {
 
   useEffect(() => {
     const root = document.documentElement;
+    let baseline = window.visualViewport?.height || window.innerHeight;
+    let revealTimer = 0;
+
+    const revealFocused = () => {
+      const el = document.activeElement;
+      if (!isTextEntryTarget(el) || !(el instanceof HTMLElement)) return;
+      const vv = window.visualViewport;
+      const top = vv?.offsetTop ?? 0;
+      const height = vv?.height ?? window.innerHeight;
+      const delta = scrollDeltaToReveal(
+        el.getBoundingClientRect(),
+        { top, bottom: top + height },
+        56,
+        16
+      );
+      if (Math.abs(delta) < 2) return;
+      if (document.documentElement.getAttribute('data-form-sheet') === '1') return;
+      const scroller = nearestScrollParent(el);
+      if (scroller) scroller.scrollTop += delta;
+      else window.scrollBy(0, delta);
+    };
+
     const sync = () => {
       const vv = window.visualViewport;
       const height = vv?.height ?? window.innerHeight;
+      const top = vv?.offsetTop ?? 0;
+      const focused = isTextEntryTarget(document.activeElement);
+      const mobile = isMobileLayout(window.innerWidth);
+      baseline = nextBaselineHeight({ currentBaseline: baseline, visualHeight: height, focused });
+      const open = isKeyboardOpen({
+        baselineHeight: baseline,
+        visualHeight: height,
+        visualOffsetTop: top,
+        focused,
+        mobile,
+      });
       root.style.setProperty('--app-vvh', `${Math.round(height)}px`);
+      root.style.setProperty('--app-vv-top', `${Math.round(top)}px`);
+      root.style.setProperty('--app-kb-inset', `${open ? Math.max(0, Math.round(baseline - height)) : 0}px`);
+      if (open) root.setAttribute('data-keyboard-open', '1');
+      else root.removeAttribute('data-keyboard-open');
+      if (open) {
+        window.clearTimeout(revealTimer);
+        revealTimer = window.setTimeout(revealFocused, 60);
+      }
     };
     sync();
     window.visualViewport?.addEventListener('resize', sync);
     window.visualViewport?.addEventListener('scroll', sync);
     window.addEventListener('resize', sync);
+    const onFocusOut = () => {
+      window.setTimeout(sync, 80);
+    };
+    window.addEventListener('focusin', sync);
+    window.addEventListener('focusout', onFocusOut);
     return () => {
+      window.clearTimeout(revealTimer);
       window.visualViewport?.removeEventListener('resize', sync);
       window.visualViewport?.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);
+      window.removeEventListener('focusin', sync);
+      window.removeEventListener('focusout', onFocusOut);
+      root.removeAttribute('data-keyboard-open');
     };
   }, []);
 
@@ -68,6 +124,7 @@ export default function ClientUiStability() {
     const saved = readScroll(userId, pathname);
     const restore = () => {
       if (saved == null) return;
+      if (document.querySelector('.app-shell-chat')) return;
       window.scrollTo(0, saved);
       document.querySelectorAll<HTMLElement>('[data-scroll-persist]').forEach((el) => {
         const id = el.getAttribute('data-scroll-persist');
@@ -87,11 +144,11 @@ export default function ClientUiStability() {
   useEffect(() => {
     if (!userId) return;
     const persist = () => {
-      writeScroll(userId, pathRef.current, window.scrollY || window.pageYOffset || 0);
+      writeScroll(userId, pathname, window.scrollY || window.pageYOffset || 0);
       document.querySelectorAll<HTMLElement>('[data-scroll-persist]').forEach((el) => {
         const id = el.getAttribute('data-scroll-persist');
         if (!id) return;
-        sessionScrollStore()?.setItem(`${scrollKey(userId, pathRef.current)}:${id}`, String(el.scrollTop || 0));
+        sessionScrollStore()?.setItem(`${scrollKey(userId, pathname)}:${id}`, String(el.scrollTop || 0));
       });
     };
     const onVis = () => {

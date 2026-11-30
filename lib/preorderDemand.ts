@@ -61,3 +61,12 @@ export function buildPreorderDemandRows(orders: PreorderDemandOrder[]): Preorder
   });
   return rows;
 }
+
+/** Unique pending preorders with at least one uncovered line. City-agnostic for the locations tab badge. */
+export function countUncoveredPreorderOrders(orders: PreorderDemandOrder[]): number {
+  const ids = new Set<string>();
+  for (const row of buildPreorderDemandRows(orders)) {
+    if (row.uncovered > 0) ids.add(row.order_id);
+  }
+  return ids.size;
+}

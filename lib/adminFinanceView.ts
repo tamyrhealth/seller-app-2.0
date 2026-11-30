@@ -1,6 +1,9 @@
 import { getAccountingDate, isConfirmedInRange } from '@/lib/accounting';
 import {
   FINANCE_CARGO_CUSTOMS_CATEGORY,
+  daysInclusiveYmd,
+  expenseRecognitionSpan,
+  recognizedExpenseAmount,
   uniqueLiveExpenses,
   type AdminFinanceReport,
   type FinanceExpenseRow,
@@ -58,6 +61,11 @@ export type FinanceKpi = {
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
+}
+
+function asFinite(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
 }
 
 export function monthRangeYmd(year: number, month: number): { fromYmd: string; toYmd: string } {
@@ -156,11 +164,25 @@ export function buildFinanceDaily(params: {
   }
   for (const row of uniqueLiveExpenses(expenses, fromYmd, toYmd)) {
     if ((row.category || '') === FINANCE_CARGO_CUSTOMS_CATEGORY) continue;
-    const day = String(row.expense_date || '').slice(0, 10);
-    const bucket = byDay.get(day);
-    if (!bucket) continue;
-    const amount = typeof row.amount === 'number' ? row.amount : Number(row.amount);
-    if (Number.isFinite(amount) && amount > 0) bucket.operatingExpenses += amount;
+    const span = expenseRecognitionSpan(row);
+    if (!span) continue;
+    const overlapFrom = span.start > fromYmd ? span.start : fromYmd;
+    const overlapTo = span.end < toYmd ? span.end : toYmd;
+    if (overlapFrom > overlapTo) continue;
+    const totalDays = daysInclusiveYmd(span.start, span.end);
+    const recognized = recognizedExpenseAmount(row, fromYmd, toYmd);
+    if (!(recognized > 0) || totalDays <= 0) continue;
+    const slice = Number((asFinite(row.amount) / totalDays).toFixed(2));
+    let left = recognized;
+    let cur = overlapFrom;
+    while (cur <= overlapTo) {
+      const last = cur === overlapTo;
+      const part = last ? left : Math.min(slice, left);
+      const bucket = byDay.get(cur);
+      if (bucket) bucket.operatingExpenses += part;
+      left = Number((left - part).toFixed(2));
+      cur = addDaysYmd(cur, 1);
+    }
   }
   return [...byDay.values()].map((p) => ({
     ...p,
@@ -246,8 +268,49 @@ export function financeWarningKey(code: AdminFinanceReport['warnings'][number]):
     seller_unpaid_debt_accrual: 'finance.warnUnpaidDebt',
     seller_goods_zero_cost: 'finance.warnGoodsZeroCost',
     seller_city_scope: 'finance.cityOperational',
+    wac_cogs_snapshots_only: 'finance.wacSnapshotsOnly',
+    wac_purchases_not_cogs: 'finance.wacPurchasesNotCogs',
+    wac_adjust_write_up_not_income: 'finance.wacAdjustNotIncome',
+    wac_stock_losses_company_wide: 'finance.wacStockCompanyWide',
+    wac_true_up_catch_up: 'finance.wacTrueUpCatchUp',
+    wac_true_up_pool_estimate: 'finance.wacTrueUpPool',
+    wac_true_up_later_purchase: 'finance.wacTrueUpLaterPurchase',
+    wac_opening_missing: 'finance.wacOpeningMissing',
+    wac_opening_unknown: 'finance.wacOpeningUnknown',
+    wac_events_unavailable: 'finance.wacEventsUnavailable',
+    wac_zero_cost_snapshot: 'finance.wacZeroCost',
+    wac_cancel_restore_not_revenue: 'finance.wacCancelRestore',
   };
   return map[code];
+}
+
+const NET_BLOCKING_WARNINGS: AdminFinanceReport['warnings'][number][] = [
+  'cogs_incomplete',
+  'cogs_historical_unavailable',
+  'seller_goods_cogs_incomplete',
+  'seller_payout_unclassified',
+  'seller_adjustments_unclassified',
+  'seller_goods_ledger_mismatch',
+  'seller_pnl_unavailable',
+  'seller_missing_rate',
+  'seller_city_scope',
+  'wac_cogs_snapshots_only',
+  'wac_adjust_write_up_not_income',
+  'wac_opening_missing',
+  'wac_opening_unknown',
+  'wac_events_unavailable',
+];
+
+export function financeUnreliableReasons(report: AdminFinanceReport): AdminFinanceReport['warnings'][number][] {
+  const status = financeReliability(report);
+  if (status === 'complete' || status === 'preliminary') {
+    return report.warnings.filter((code) =>
+      ['wac_true_up_pool_estimate', 'wac_true_up_later_purchase', 'wac_true_up_catch_up', 'wac_zero_cost_snapshot', 'wac_cancel_restore_not_revenue'].includes(
+        code
+      )
+    );
+  }
+  return report.warnings.filter((code) => NET_BLOCKING_WARNINGS.includes(code) || code === 'expenses_incomplete');
 }
 
 function breakdownLine(
@@ -264,16 +327,27 @@ export function financeProfitBreakdown(
 ): FinanceBreakdownRow[] {
   const opex = financeOpexKpi(report, journalEmpty);
   const net = financeNetKpi(report);
-  return [
+  const rows: FinanceBreakdownRow[] = [
     breakdownLine('finance.revenue', 'plus', { kind: 'fact', amount: report.revenue }),
     breakdownLine('finance.salesCogs', 'minus', financeCogsKpi(report)),
+    breakdownLine('finance.gross', 'eq', financeGrossKpi(report)),
     breakdownLine('finance.commissionAccrual', 'minus', { kind: 'fact', amount: report.commissionAccrual }),
     breakdownLine('finance.commissionReversal', 'plus', { kind: 'fact', amount: report.commissionReversal }),
     breakdownLine('finance.goodsIssueCogs', 'minus', { kind: 'fact', amount: report.goodsIssueCogs }),
     breakdownLine('finance.goodsCreditAdj', 'plus', { kind: 'fact', amount: report.goodsSettlementCredit }),
+    breakdownLine('finance.profitAfterCommission', 'eq', {
+      kind: report.profitAfterCommission == null ? 'unavailable' : financeGrossKpi(report).kind,
+      amount: report.profitAfterCommission,
+    }),
     breakdownLine('finance.otherOpex', 'minus', opex),
-    breakdownLine('finance.net', 'eq', net),
   ];
+  if (report.wacStatus === 'active') {
+    rows.push(breakdownLine('finance.stockShortage', 'minus', { kind: 'fact', amount: report.stockShortageLoss }));
+    rows.push(breakdownLine('finance.stockAdjustLoss', 'minus', { kind: 'fact', amount: report.stockAdjustPnlLoss }));
+    rows.push(breakdownLine('finance.trueUpSoldCogs', 'minus', { kind: 'fact', amount: report.stockTrueUpSoldCogs }));
+  }
+  rows.push(breakdownLine('finance.net', 'eq', net));
+  return rows;
 }
 
 export function financeMarginKpi(report: AdminFinanceReport): FinanceKpi {
@@ -287,6 +361,7 @@ export function financeMarginKpi(report: AdminFinanceReport): FinanceKpi {
 }
 
 export function financeCogsHintKey(report: AdminFinanceReport): string {
+  if (report.wacStatus === 'active') return 'finance.cogsHintWac';
   if (report.warnings.includes('cogs_historical_unavailable')) return 'finance.snapshotsUnavailable';
   if (report.cogsQuality === 'historical') return 'finance.cogsHintHistorical';
   if (report.cogsQuality === 'mixed') return 'finance.cogsHintMixed';
@@ -314,4 +389,34 @@ export function expensesCompleteForPeriod(confirmedPeriodKey: string | null, per
 
 export function isSessionOnlyExpenseCompleteness(storedOnServer: boolean): boolean {
   return storedOnServer !== true;
+}
+
+export function financeReportCsv(input: {
+  fromYmd: string;
+  toYmd: string;
+  revenue: number;
+  cashIn: number;
+  cashRefunds: number;
+  receivables: number;
+  commission: number;
+  cogs: number;
+  profit: number | null;
+  inventoryValue: number;
+  sellerLiability: number;
+}): string {
+  const rows: Array<[string, string]> = [
+    ['from', input.fromYmd],
+    ['to', input.toYmd],
+    ['tz', 'Asia/Almaty'],
+    ['revenue', String(input.revenue)],
+    ['cash_in', String(input.cashIn)],
+    ['cash_refunds', String(input.cashRefunds)],
+    ['receivables', String(input.receivables)],
+    ['commission', String(input.commission)],
+    ['cogs', String(input.cogs)],
+    ['profit', input.profit == null ? '' : String(input.profit)],
+    ['inventory_value', String(input.inventoryValue)],
+    ['seller_liability', String(input.sellerLiability)],
+  ];
+  return rows.map((r) => r.join(',')).join('\n') + '\n';
 }

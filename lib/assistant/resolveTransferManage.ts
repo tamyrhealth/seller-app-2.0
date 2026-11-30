@@ -454,6 +454,10 @@ export async function resolveTransferManage(
       matchedQty.set(hit.chosen.id, (matchedQty.get(hit.chosen.id) || 0) + row.qty);
     }
   }
+  if (intent.kind === 'shortage' && matchedQty.size === 0 && intent.qtyHint && intent.qtyHint > 0) {
+    const open = catalog.filter((c) => c.remaining > 0);
+    if (open.length === 1) matchedQty.set(open[0].product_id, intent.qtyHint);
+  }
 
   const takeAllRemaining =
     (intent.kind === 'receive' || intent.kind === 'shortage') && intent.explicitAll && intent.items.length === 0;

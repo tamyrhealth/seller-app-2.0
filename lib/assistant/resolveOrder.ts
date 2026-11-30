@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PaymentType } from '@/lib/types';
 import type { ParsedInvoice } from '@/lib/assistant/invoiceParse';
 import { resolveProductQuery, type CatalogProduct } from '@/lib/assistant/productAliases';
-import { parseLooseDate, parseLooseTime } from '@/lib/assistant/paymentParse';
+import { parseLooseDate, parseLooseTime, usableParsedDate } from '@/lib/assistant/paymentParse';
 import { pricesEqual, qtyValidationError } from '@/lib/assistant/qty';
 import type {
   DraftIssue,
@@ -12,6 +12,17 @@ import type {
 } from '@/lib/assistant/orderDraftTypes';
 import { resolveInvoiceFromCatalogs, toDraftPreview } from '@/lib/assistant/invoiceResolve';
 import { availableQty } from '@/lib/inventoryAvailable';
+import { normalizeCustomerPhone } from '@/lib/customerPhone';
+import {
+  classifyConfirmedSaleYmd,
+  HISTORICAL_ADMIN_ONLY,
+  HISTORICAL_BONUS_WARNING,
+  HISTORICAL_COST_WARNING,
+  HISTORICAL_OPENING_BLOCK,
+  HISTORICAL_STOCK_WARNING,
+  loadAccountingCutover,
+  saleAtIsoFromYmd,
+} from '@/lib/accountingCutover';
 
 export type { ResolveResult } from '@/lib/assistant/orderDraftTypes';
 
@@ -23,7 +34,8 @@ export async function resolveInvoiceDraft(
   db: SupabaseClient,
   parsed: ParsedInvoice,
   originalText: string,
-  phones: string[]
+  phones: string[],
+  actorRole?: string | null
 ): Promise<ResolveResult> {
   const { data: cities, error: cityErr } = await db.from('cities').select('id, name, is_active').eq('is_active', true);
   if (cityErr) throw new Error(cityErr.message);
@@ -50,12 +62,15 @@ export async function resolveInvoiceDraft(
     .eq('is_active', true);
   if (productErr) throw new Error(productErr.message);
   const catalog = (products || []) as CatalogProduct[];
+  const cutoverAt = (await loadAccountingCutover(db)).cutover_at;
 
   const draft = resolveInvoiceFromCatalogs(parsed, originalText, phones, {
     sellers: sellerList,
     cities: cityRows,
     products: catalog,
     stockByCityProduct: new Map(),
+    cutoverAt,
+    actorRole: actorRole || null,
   });
 
   const city_id = draft.resolved.city_id;
@@ -78,6 +93,8 @@ export async function resolveInvoiceDraft(
       cities: cityRows,
       products: catalog,
       stockByCityProduct,
+      cutoverAt,
+      actorRole: actorRole || null,
     });
   }
 
@@ -87,9 +104,22 @@ export async function resolveInvoiceDraft(
 export async function revalidateResolved(
   db: SupabaseClient,
   resolved: DraftResolved,
-  debtPhone: string | null
+  debtPhone: string | null,
+  actorRole?: string | null
 ): Promise<{ ok: boolean; errors: DraftIssue[]; payload: Record<string, unknown> | null }> {
   const errors: DraftIssue[] = [];
+  const cutoverAt = (await loadAccountingCutover(db)).cutover_at;
+  const isHistorical =
+    !resolved.is_preorder && classifyConfirmedSaleYmd(resolved.invoice_date, cutoverAt) === 'historical';
+  if (isHistorical && actorRole && actorRole !== 'admin') {
+    errors.push(issue('historical_admin_only', HISTORICAL_ADMIN_ONLY));
+  }
+  if (isHistorical && (resolved.is_debt || resolved.payment_type === 'debt') && !resolved.opening_link_id) {
+    errors.push(issue('historical_opening_obligation', HISTORICAL_OPENING_BLOCK));
+  }
+  if (isHistorical && resolved.is_preorder && !resolved.opening_link_id) {
+    errors.push(issue('historical_opening_obligation', HISTORICAL_OPENING_BLOCK));
+  }
   if (!resolved.seller_id || !resolved.city_id || !resolved.items.length) {
     return { ok: false, errors: [issue('incomplete', 'Черновик неполный.')], payload: null };
   }
@@ -125,7 +155,7 @@ export async function revalidateResolved(
       continue;
     }
     const livePrice = item.is_gift ? 0 : Number(product.price_retail || 0);
-    if (!item.is_gift && !pricesEqual(Number(item.price), livePrice)) {
+    if (!isHistorical && !item.is_gift && !pricesEqual(Number(item.price), livePrice)) {
       errors.push(
         issue(
           'price_changed',
@@ -144,7 +174,7 @@ export async function revalidateResolved(
     need.set(item.product_id, (need.get(item.product_id) || 0) + item.qty);
   }
 
-  if (!resolved.is_preorder && productIds.length) {
+  if (!resolved.is_preorder && !isHistorical && productIds.length) {
     const { data: inv, error: invErr } = await db
       .from('inventory')
       .select('product_id, qty_on_hand, qty_reserved')
@@ -176,6 +206,9 @@ export async function revalidateResolved(
     comment: resolved.is_debt ? null : resolved.comment,
     is_preorder: resolved.is_preorder && !resolved.is_debt,
     pickup_date: resolved.is_preorder ? resolved.pickup_date : null,
+    sold_at: isHistorical && resolved.invoice_date ? saleAtIsoFromYmd(resolved.invoice_date) : undefined,
+    is_historical: isHistorical,
+    opening_link_id: resolved.opening_link_id || undefined,
   };
   const phone = (resolved.customer_phone || debtPhone || '').trim();
   const customerName = (resolved.customer_name || resolved.debt_customer_name || '').trim() || null;
@@ -203,10 +236,12 @@ export type DraftEditInput = {
   invoice_date: string | null;
   invoice_time: string | null;
   pickup_date: string | null;
-  items: { product_id?: string; qty: number; is_gift: boolean; raw_name?: string }[];
+  items: { product_id?: string; qty: number; is_gift: boolean; raw_name?: string; price?: number }[];
   note?: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;
+  actorRole?: string | null;
+  opening_link_id?: string | null;
 };
 
 export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, debtPhone: string | null): Promise<ResolveResult> {
@@ -214,8 +249,18 @@ export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, 
   const warnings: DraftIssue[] = [];
   const is_debt = input.is_debt === true;
   const is_preorder = input.is_preorder === true && !is_debt;
+  const invoice_date_early = parseLooseDate(input.invoice_date || '') || usableParsedDate(input.invoice_date) || null;
+  const cutoverAt = (await loadAccountingCutover(db)).cutover_at;
+  const is_historical =
+    !is_preorder && classifyConfirmedSaleYmd(invoice_date_early, cutoverAt) === 'historical';
   if (input.is_debt && input.is_preorder) {
     errors.push(issue('debt_preorder', 'Нельзя одновременно оформить долг и предзаказ.'));
+  }
+  if (is_historical && is_debt && !input.opening_link_id) {
+    errors.push(issue('historical_opening_obligation', HISTORICAL_OPENING_BLOCK));
+  }
+  if (is_historical && input.actorRole && input.actorRole !== 'admin') {
+    errors.push(issue('historical_admin_only', HISTORICAL_ADMIN_ONLY));
   }
   let payment_type: PaymentType | null = is_debt ? 'debt' : input.payment_type;
   if (payment_type === 'debt') {
@@ -316,7 +361,12 @@ export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, 
     }
     const qtyErr = qtyValidationError(qty, product.unit as string);
     if (qtyErr) errors.push(issue('qty_invalid', `${product.name}: ${qtyErr}`));
-    const price = raw.is_gift ? 0 : Number(product.price_retail || 0);
+    const override = raw.price != null ? Number(raw.price) : NaN;
+    const price = raw.is_gift
+      ? 0
+      : is_historical && Number.isFinite(override) && override >= 0
+        ? override
+        : Number(product.price_retail || 0);
     items.push({
       raw_name: raw.raw_name || product.name,
       product_id: product.id as string,
@@ -352,7 +402,7 @@ export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, 
         item.stock = stockMap.get(item.product_id) ?? 0;
         need.set(item.product_id, (need.get(item.product_id) || 0) + item.qty);
       }
-      if (!is_preorder) {
+      if (!is_preorder && !is_historical) {
         for (const [pid, qty] of need) {
           const onHand = stockMap.get(pid) ?? 0;
           if (onHand < qty) {
@@ -364,22 +414,31 @@ export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, 
     }
   }
 
-  if (is_debt && !(debtPhone || '').trim()) {
-    errors.push(issue('debt_phone', 'Для долга нужен телефон. Укажите его в накладной или исходном сообщении.'));
+  const nextPhone =
+    normalizeCustomerPhone(input.customer_phone || debtPhone || '') ||
+    (input.customer_phone || debtPhone || '').trim();
+  if (is_debt && !normalizeCustomerPhone(nextPhone)) {
+    errors.push(issue('debt_phone', 'Для долга нужен телефон. Укажите его в карточке заказа — в ИИ он не отправляется.'));
   }
 
-  const invoice_date = parseLooseDate(input.invoice_date || '') || input.invoice_date;
+  const invoice_date = invoice_date_early;
   const invoice_time = parseLooseTime(input.invoice_time || '') || input.invoice_time;
-  const pickup_date = is_preorder
-    ? parseLooseDate(input.pickup_date || '') || input.pickup_date || invoice_date || new Date().toISOString().slice(0, 10)
-    : null;
-  if (invoice_date && !is_preorder) {
+  const pickup_date = is_preorder ? usableParsedDate(input.pickup_date) : null;
+  if (is_preorder && !pickup_date) {
+    errors.push(issue('pickup_missing', 'Для предзаказа укажите дату выдачи в карточке.'));
+  }
+  if (invoice_date && !is_preorder && !is_historical) {
     warnings.push(
       issue(
         'invoice_datetime_comment',
         'Дата и время накладной будут записаны в комментарий. Время создания заказа — текущее.'
       )
     );
+  }
+  if (is_historical) {
+    warnings.push(issue('historical_order', HISTORICAL_STOCK_WARNING));
+    warnings.push(issue('historical_cost_unknown', HISTORICAL_COST_WARNING));
+    warnings.push(issue('historical_bonus_estimate', HISTORICAL_BONUS_WARNING));
   }
 
   const total_sum = items.reduce((s, i) => s + (i.unresolved ? 0 : i.line_sum), 0);
@@ -400,9 +459,10 @@ export async function applyDraftEdit(db: SupabaseClient, input: DraftEditInput, 
     pickup_date,
     invoice_date,
     invoice_time,
+    is_historical,
     comment: is_debt ? null : commentParts.join('. ') || null,
     customer_name: input.customer_name || null,
-    customer_phone: input.customer_phone || debtPhone || null,
+    customer_phone: normalizeCustomerPhone(nextPhone) || nextPhone || null,
     debt_customer_name: is_debt ? input.customer_name || null : null,
     debt_due_at: null,
     debt_note: is_debt ? input.note || null : null,

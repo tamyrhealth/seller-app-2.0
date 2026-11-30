@@ -13,6 +13,8 @@ import { displayOrderNumber } from '@/lib/orderNumber';
 import { runExclusive } from '@/lib/exclusiveAsync';
 import { ORDER_ITEMS_PUBLIC_SELECT, type Order } from '@/lib/types';
 import type { City } from '@/lib/types';
+import DebtPaymentPanel from '@/components/DebtPaymentPanel';
+import { recordDebtPayment, type OrderPaymentLedgerRow } from '@/lib/debtPayment';
 
 function formatMoney(n: number) {
   return new Intl.NumberFormat('ru-KZ', { maximumFractionDigits: 0 }).format(n);
@@ -39,6 +41,7 @@ export default function SellerDebtsPage() {
   const [filterStatus, setFilterStatus] = useState<DebtStatusFilter>(''); // по умолчанию показываем все долги
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [orderDetail, setOrderDetail] = useState<Order | null>(null);
+  const [debtPayments, setDebtPayments] = useState<OrderPaymentLedgerRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [payingId, setPayingId] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<string>('');
@@ -106,6 +109,7 @@ export default function SellerDebtsPage() {
   useEffect(() => {
     if (!selectedId) {
       setOrderDetail(null);
+      setDebtPayments([]);
       return;
     }
     supabase
@@ -114,6 +118,12 @@ export default function SellerDebtsPage() {
       .eq('id', selectedId)
       .single()
       .then(({ data }) => setOrderDetail(data as Order | null));
+    supabase
+      .from('order_payments')
+      .select('id, order_id, paid_at, amount, method, kind')
+      .eq('order_id', selectedId)
+      .order('paid_at', { ascending: true })
+      .then(({ data }) => setDebtPayments((data as OrderPaymentLedgerRow[]) ?? []));
   }, [selectedId]);
 
   async function handleMarkPaid(orderId: string) {
@@ -206,6 +216,87 @@ export default function SellerDebtsPage() {
     }
     setPaymentMethod('');
     });
+  }
+
+  async function handlePartialPay(orderId: string, amount: number, operationId: string): Promise<boolean> {
+    if (!profile?.id) return false;
+    let ok = false;
+    await runExclusive(`debt-pay:${orderId}:${operationId}`, async () => {
+      if (!(await ensureActive())) return;
+      setPayingId(orderId);
+      setError(null);
+      const { data: freshOrder, error: fetchErr } = await supabase
+        .from('orders')
+        .select('id, is_debt, payment_type, status, debt_customer_phone, debt_status, debt_paid_at')
+        .eq('id', orderId)
+        .single();
+      if (fetchErr || !freshOrder) {
+        setError(fetchErr?.message ?? 'Заказ не найден');
+        setPayingId(null);
+        return;
+      }
+      const order = freshOrder as Order & { payment_type?: string; status?: string };
+      let phone = (order.debt_customer_phone || '').toString().trim();
+      if (!phone) {
+        const entered = window.prompt(
+          'Телефон не найден в долге. Введите телефон клиента, чтобы закрыть долг:',
+          ''
+        );
+        if (!entered || !entered.trim()) {
+          setError('Телефон не указан, долг не закрыт');
+          setPayingId(null);
+          return;
+        }
+        phone = entered.trim();
+      }
+      const method = paymentMethod === 'kaspi' ? 'kaspi' : 'cash';
+      const { data, error: rpcError } = await recordDebtPayment(supabase, {
+        operationId,
+        orderId,
+        amount,
+        paymentMethod: method,
+        customerPhone: phone,
+      });
+      setPayingId(null);
+      if (rpcError) {
+        setError(rpcError.message);
+        return;
+      }
+      ok = true;
+      const remaining = Number(data?.remaining ?? 0);
+      const paid = remaining <= 0;
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                debt_status: paid ? ('paid' as const) : o.debt_status,
+                debt_paid_at: paid ? new Date().toISOString() : o.debt_paid_at,
+                debt_customer_phone: phone,
+              }
+            : o
+        )
+      );
+      if (orderDetail?.id === orderId) {
+        setOrderDetail((d) =>
+          d
+            ? {
+                ...d,
+                debt_status: paid ? 'paid' : d.debt_status,
+                debt_paid_at: paid ? new Date().toISOString() : d.debt_paid_at,
+                debt_customer_phone: phone,
+              }
+            : null
+        );
+      }
+      const { data: rows } = await supabase
+        .from('order_payments')
+        .select('id, order_id, paid_at, amount, method, kind')
+        .eq('order_id', orderId)
+        .order('paid_at', { ascending: true });
+      setDebtPayments((rows as OrderPaymentLedgerRow[]) ?? []);
+    });
+    return ok;
   }
 
   const cityMap = new Map(cities.map((c) => [c.id, c.name]));
@@ -328,6 +419,7 @@ export default function SellerDebtsPage() {
             <p className="mt-4 text-gray-500">{t('debts.none')}</p>
           )}
 
+          {process.env.NODE_ENV !== 'production' && (
           <button
             type="button"
             onClick={async () => {
@@ -344,6 +436,7 @@ export default function SellerDebtsPage() {
           >
             Показать сырые данные в консоль
           </button>
+          )}
 
           {orderDetail && (
             <div
@@ -384,26 +477,32 @@ export default function SellerDebtsPage() {
                 {((orderDetail.debt_status ?? '') !== 'paid' &&
                   (orderDetail.is_debt || orderDetail.payment_type === 'debt') &&
                   (orderDetail as Order & { status?: string }).status !== 'canceled') && (
-                  <>
-                    <div className="mt-3">
-                      <label className="block text-sm font-medium mb-1">{t('debts.payMethodLabel')}</label>
-                      <select
-                        value={paymentMethod}
-                        onChange={(e) => setPaymentMethod(e.target.value)}
-                        className="w-full px-3 py-2 border rounded-lg min-h-[44px]"
-                      >
-                        <option value="cash">{t('common.cash')}</option>
-                        <option value="kaspi">{t('common.kaspi')}</option>
-                      </select>
-                    </div>
-                    <button
-                      onClick={() => handleMarkPaid(orderDetail.id)}
-                      disabled={payingId === orderDetail.id}
-                      className="mt-4 w-full py-2.5 bg-green-600 text-white rounded-lg disabled:opacity-50 min-h-[44px] text-sm"
-                    >
-                      {payingId === orderDetail.id ? t('debts.payProcessing') : t('debts.payButton')}
-                    </button>
-                  </>
+                  <DebtPaymentPanel
+                    totalSum={Number(orderDetail.total_sum || 0)}
+                    payments={debtPayments}
+                    method={paymentMethod || 'cash'}
+                    onMethod={setPaymentMethod}
+                    methods={[
+                      { value: 'cash', label: t('common.cash') },
+                      { value: 'kaspi', label: t('common.kaspi') },
+                    ]}
+                    paying={payingId === orderDetail.id}
+                    onPay={(amount, operationId) => handlePartialPay(orderDetail.id, amount, operationId)}
+                    persistEntity={orderDetail.id}
+                    allowFullClose
+                    onFullClose={() => void handleMarkPaid(orderDetail.id)}
+                  />
+                )}
+                {(orderDetail.debt_status ?? '') === 'paid' && debtPayments.length > 0 && (
+                  <DebtPaymentPanel
+                    totalSum={Number(orderDetail.total_sum || 0)}
+                    payments={debtPayments}
+                    method={paymentMethod || 'cash'}
+                    onMethod={setPaymentMethod}
+                    methods={[]}
+                    paying={false}
+                    onPay={async () => false}
+                  />
                 )}
                 <button
                   onClick={() => setSelectedId(null)}

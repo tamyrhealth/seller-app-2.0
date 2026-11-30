@@ -14,6 +14,7 @@ import { displayOrderNumber } from '@/lib/orderNumber';
 import { runExclusive } from '@/lib/exclusiveAsync';
 import { useUserUiState } from '@/lib/useUserUiState';
 import { orderCustomerDisplay } from '@/lib/orderCustomer';
+import { cancelConfirmMessage } from '@/lib/cancelOrderUi';
 
 type OrderItemRow = {
   id?: string;
@@ -29,6 +30,7 @@ type OrderRow = {
   id: string;
   order_number?: string | null;
   created_at: string;
+  sold_at?: string | null;
   payment_type?: string | null;
   total_sum: number;
   status: string;
@@ -109,7 +111,7 @@ export default function SellerOrdersClient() {
       const fromIso = getFromDate(tab);
       const { data, error: e } = await supabase
         .from('orders')
-        .select('id, order_number, created_at, payment_type, total_sum, status, is_preorder, is_debt, debt_status, debt_payment_method')
+        .select('id, order_number, created_at, sold_at, payment_type, total_sum, status, is_preorder, is_debt, debt_status, debt_payment_method')
         .eq('seller_id', profile.id)
         .gte('created_at', fromIso)
         .order('created_at', { ascending: false });
@@ -231,6 +233,14 @@ export default function SellerOrdersClient() {
   async function handleCancel(orderId: string) {
     await runExclusive(`cancel:${orderId}`, async () => {
       if (!(await ensureActive())) return;
+      const preview = await supabase.rpc('cancel_order_preview', { p_order_id: orderId });
+      if (preview.error) {
+        setError(preview.error.message);
+        return;
+      }
+      if (!window.confirm(cancelConfirmMessage((preview.data || {}) as Parameters<typeof cancelConfirmMessage>[0], t))) {
+        return;
+      }
       setCancelLoading(true);
       setError(null);
       try {
@@ -308,7 +318,7 @@ export default function SellerOrdersClient() {
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="text-xs sm:text-sm font-medium text-gray-900">{displayOrderNumber(o)}</div>
-                      <div className="text-xs sm:text-sm text-gray-600">{formatDate(o.created_at)}</div>
+                      <div className="text-xs sm:text-sm text-gray-600">{formatDate(o.sold_at || o.created_at)}</div>
                       <div className="text-xs sm:text-sm text-gray-600">
                         {o.debt_status === 'paid' && (o.payment_type === 'debt' || !o.payment_type) ? o.debt_payment_method ?? '—' : o.payment_type ?? '—'}
                       </div>

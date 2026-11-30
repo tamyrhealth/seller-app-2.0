@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   runInventoryOperationOnce,
   transferCancelFingerprint,
@@ -11,12 +11,14 @@ import {
 import {
   mapTransferRpcError,
   transferDisplayStatus,
+  transferEventLabel,
   transferLineQtys,
   transferRemaining,
-  transferStatusLabel,
   transferTotals,
 } from '@/lib/stockTransfer';
 import { supabase } from '@/lib/supabaseClient';
+import { clearFormDraft, formDraftKey, readFormDraft, writeFormDraft } from '@/lib/formDraftStorage';
+import { replaceSearchParam } from '@/lib/adminActivity';
 import type { City, Product } from '@/lib/types';
 
 type TransferItem = {
@@ -107,11 +109,44 @@ export default function TransfersPanel({
   const [comment, setComment] = useState('');
   const [lines, setLines] = useState<Array<{ product_id: string; qty: string }>>([{ product_id: '', qty: '' }]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [listPage, setListPage] = useState(0);
+  const PAGE_SIZE = 20;
   const [events, setEvents] = useState<TransferEvent[]>([]);
   const [recvQty, setRecvQty] = useState<Record<string, string>>({});
   const [lostQty, setLostQty] = useState<Record<string, string>>({});
   const [cancelReason, setCancelReason] = useState('');
   const [shortageReason, setShortageReason] = useState('');
+  const createDraftKey = formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-create' });
+  const openDraftKey = formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-open' });
+  const [createDraftReady, setCreateDraftReady] = useState(false);
+  const recvSeededFor = useRef<string | null>(null);
+
+  useEffect(() => {
+    const saved = readFormDraft<{
+      fromCity?: string;
+      toCity?: string;
+      comment?: string;
+      lines?: Array<{ product_id: string; qty: string }>;
+    }>(createDraftKey);
+    if (saved) {
+      if (saved.fromCity) setFromCity(saved.fromCity);
+      if (saved.toCity) setToCity(saved.toCity);
+      if (saved.comment) setComment(saved.comment);
+      if (saved.lines?.length) setLines(saved.lines);
+      if (saved.fromCity || saved.toCity || saved.comment || saved.lines?.some((l) => l.product_id || l.qty)) {
+        setShowCreate(true);
+      }
+    }
+    setCreateDraftReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!createDraftReady) return;
+    const empty = !fromCity && !toCity && !comment.trim() && lines.every((l) => !l.product_id && !l.qty);
+    if (empty) clearFormDraft(createDraftKey);
+    else writeFormDraft(createDraftKey, { fromCity, toCity, comment, lines });
+  }, [createDraftKey, createDraftReady, fromCity, toCity, comment, lines]);
 
   const cityName = useCallback(
     (id: string) => cities.find((c) => c.id === id)?.name || id.slice(0, 8),
@@ -130,31 +165,49 @@ export default function TransfersPanel({
     [profilesById]
   );
 
-  const load = useCallback(async () => {
+  const transferSelect = useCallback((lostCols: boolean) => {
     const base =
       'id, transfer_number, from_city_id, to_city_id, status, comment, created_by, created_at, received_by, received_at, cancelled_by, cancelled_at, cancelled_reason';
     const itemColsLost =
       'stock_transfer_items!stock_transfer_items_transfer_id_fkey(id, product_id, qty_sent, qty_received, qty_lost, qty_returned, products!stock_transfer_items_product_id_fkey(name))';
     const itemColsLegacy =
       'stock_transfer_items!stock_transfer_items_transfer_id_fkey(id, product_id, qty_sent, qty_received, products!stock_transfer_items_product_id_fkey(name))';
+    return `${base}, ${lostCols ? itemColsLost : itemColsLegacy}`;
+  }, []);
+
+  const load = useCallback(async () => {
     const first = await supabase
       .from('stock_transfers')
-      .select(`${base}, ${itemColsLost}`)
+      .select(transferSelect(true), { count: 'exact' })
       .order('created_at', { ascending: false })
-      .limit(300);
+      .range(0, 299);
     const result = first.error
       ? await supabase
           .from('stock_transfers')
-          .select(`${base}, ${itemColsLegacy}`)
+          .select(transferSelect(false), { count: 'exact' })
           .order('created_at', { ascending: false })
-          .limit(300)
+          .range(0, 299)
       : first;
     if (result.error) {
       setTransfers([]);
       return;
     }
-    setTransfers((result.data || []) as unknown as TransferRow[]);
-  }, []);
+    let rows = (result.data || []) as unknown as TransferRow[];
+    const needle = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('transfer')?.trim() : '';
+    if (needle && !rows.some((t) => t.transfer_number.toLowerCase() === needle.toLowerCase())) {
+      const byNumber = await supabase
+        .from('stock_transfers')
+        .select(transferSelect(!first.error))
+        .ilike('transfer_number', needle)
+        .limit(1)
+        .maybeSingle();
+      if (byNumber.data) {
+        const extra = byNumber.data as unknown as TransferRow;
+        rows = [extra, ...rows.filter((t) => t.id !== extra.id)];
+      }
+    }
+    setTransfers(rows);
+  }, [transferSelect]);
 
   useEffect(() => {
     load();
@@ -168,9 +221,52 @@ export default function TransfersPanel({
       });
   }, [load]);
 
+  function closeTransferCard() {
+    setOpenId(null);
+    clearFormDraft(openDraftKey);
+    replaceSearchParam('transfer', null);
+  }
+
+  function openTransferCard(row: TransferRow) {
+    setOpenId(row.id);
+    writeFormDraft(openDraftKey, { id: row.id, number: row.transfer_number });
+    replaceSearchParam('transfer', row.transfer_number);
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !transfers.length) return;
+    const urlNeedle = new URLSearchParams(window.location.search).get('transfer')?.trim() || '';
+    const saved = readFormDraft<{ id?: string; number?: string }>(openDraftKey);
+    const needle = urlNeedle || saved?.number?.trim() || '';
+    if (!needle && !saved?.id) return;
+    const row = transfers.find(
+      (t) =>
+        t.id === saved?.id ||
+        t.transfer_number.toLowerCase() === needle.toLowerCase()
+    );
+    if (!row) return;
+    const recvDraft = readFormDraft<{
+      recvQty?: Record<string, string>;
+      lostQty?: Record<string, string>;
+      shortageReason?: string;
+    }>(formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-recv', entity: row.id }));
+    const hasDraft = Boolean(
+      recvDraft &&
+        (Object.keys(recvDraft.recvQty || {}).length ||
+          Object.keys(recvDraft.lostQty || {}).length ||
+          recvDraft.shortageReason)
+    );
+    if (/cancel(l?)ed/i.test(row.status) && !hasDraft && !urlNeedle) return;
+    setOpenId(row.id);
+    writeFormDraft(openDraftKey, { id: row.id, number: row.transfer_number });
+    if (urlNeedle) setQ(row.transfer_number);
+    if (!urlNeedle) replaceSearchParam('transfer', row.transfer_number);
+  }, [transfers, openDraftKey]);
+
   useEffect(() => {
     if (!openId) {
       setEvents([]);
+      recvSeededFor.current = null;
       return;
     }
     supabase
@@ -179,18 +275,49 @@ export default function TransfersPanel({
       .eq('transfer_id', openId)
       .order('created_at', { ascending: true })
       .then(({ data }) => setEvents((data || []) as TransferEvent[]));
+  }, [openId]);
+
+  useEffect(() => {
+    if (!openId) return;
     const row = transfers.find((t) => t.id === openId);
+    if (!row) return;
+    if (recvSeededFor.current === openId) return;
+    recvSeededFor.current = openId;
+    const recvKey = formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-recv', entity: openId });
+    const saved = readFormDraft<{
+      recvQty?: Record<string, string>;
+      lostQty?: Record<string, string>;
+      shortageReason?: string;
+      cancelReason?: string;
+    }>(recvKey);
+    if (saved?.recvQty || saved?.lostQty) {
+      setRecvQty(saved.recvQty || {});
+      setLostQty(saved.lostQty || {});
+      if (saved.shortageReason) setShortageReason(saved.shortageReason);
+      if (saved.cancelReason) setCancelReason(saved.cancelReason);
+      return;
+    }
     const nextRecv: Record<string, string> = {};
     const nextLost: Record<string, string> = {};
-    for (const item of row?.stock_transfer_items || []) {
+    for (const item of row.stock_transfer_items || []) {
       const remain = transferRemaining(item.qty_sent, item.qty_received, item.qty_lost, item.qty_returned);
       nextRecv[item.product_id] = remain > 0 ? String(remain) : '0';
-      nextLost[item.product_id] = remain > 0 ? String(remain) : '0';
+      nextLost[item.product_id] = '0';
     }
     setRecvQty(nextRecv);
     setLostQty(nextLost);
-    setCancelReason(row?.cancelled_reason || '');
+    setCancelReason(row.cancelled_reason || '');
   }, [openId, transfers]);
+
+  useEffect(() => {
+    if (!openId || recvSeededFor.current !== openId) return;
+    writeFormDraft(formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-recv', entity: openId }), {
+      recvQty,
+      lostQty,
+      shortageReason,
+      cancelReason,
+    });
+  }, [openId, recvQty, lostQty, shortageReason, cancelReason]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -216,6 +343,14 @@ export default function TransfersPanel({
       return true;
     });
   }, [transfers, q, statusFilter, cityFilter, dateFrom, dateTo]);
+
+  useEffect(() => {
+    setListPage(0);
+  }, [q, statusFilter, cityFilter, dateFrom, dateTo]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(listPage, pageCount - 1);
+  const paged = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
 
   const openRow = transfers.find((t) => t.id === openId) || null;
   const openTotals = transferTotals(openRow?.stock_transfer_items || []);
@@ -266,6 +401,7 @@ export default function TransfersPanel({
       setShowCreate(false);
       setLines([{ product_id: '', qty: '' }]);
       setComment('');
+      clearFormDraft(createDraftKey);
       await load();
       onChanged();
     } catch (err) {
@@ -390,7 +526,7 @@ export default function TransfersPanel({
   }
 
   return (
-    <section className="mt-8 mb-8 border-t border-gray-200 pt-6">
+    <section className="mt-8 mb-8 min-w-0 overflow-x-hidden border-t border-gray-200 pt-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h2 className="text-xl font-bold text-gray-900">Перемещения между складами</h2>
         <button
@@ -473,6 +609,7 @@ export default function TransfersPanel({
             + Товар
           </button>
           <textarea
+            data-transfer-comment
             placeholder="Комментарий (необязательно)"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
@@ -498,17 +635,17 @@ export default function TransfersPanel({
         </div>
       )}
 
-      <div className="grid gap-2 md:grid-cols-4 mb-3">
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-4 mb-3">
         <input
           placeholder="Поиск T000001"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+          className="min-w-0 w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
         />
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+          className="min-w-0 w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
         >
           <option value="">Все статусы</option>
           <option value="in_transit">В пути</option>
@@ -519,7 +656,7 @@ export default function TransfersPanel({
         <select
           value={cityFilter}
           onChange={(e) => setCityFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+          className="min-w-0 w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
         >
           <option value="">Все города</option>
           {cities.map((c) => (
@@ -528,32 +665,33 @@ export default function TransfersPanel({
             </option>
           ))}
         </select>
-        <div className="flex gap-2">
+        <div className="flex min-w-0 gap-2">
           <input
             type="date"
             value={dateFrom}
             onChange={(e) => setDateFrom(e.target.value)}
-            className="flex-1 px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+            className="min-w-0 flex-1 w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
           />
           <input
             type="date"
             value={dateTo}
             onChange={(e) => setDateTo(e.target.value)}
-            className="flex-1 px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
+            className="min-w-0 flex-1 w-full px-3 py-2 border border-gray-300 rounded bg-white text-gray-900"
           />
         </div>
       </div>
 
+      <div className="flex flex-col-reverse gap-4">
       <div className="space-y-2">
         {filtered.length === 0 ? (
           <p className="text-sm text-gray-600">Перемещений нет</p>
         ) : (
-          filtered.map((t) => (
+          paged.map((t) => (
             <button
               type="button"
               key={t.id}
-              onClick={() => setOpenId(t.id === openId ? null : t.id)}
-              className="w-full text-left p-4 bg-gray-100 rounded-lg"
+              onClick={() => (t.id === openId ? closeTransferCard() : openTransferCard(t))}
+              className={`w-full text-left p-4 rounded-lg ${t.id === openId ? 'bg-indigo-50 ring-2 ring-indigo-400' : 'bg-gray-100'}`}
             >
               <div className="flex justify-between gap-2 flex-wrap">
                 <span className="font-medium text-gray-900">{t.transfer_number}</span>
@@ -571,11 +709,39 @@ export default function TransfersPanel({
             </button>
           ))
         )}
+        {filtered.length > PAGE_SIZE ? (
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <button
+              type="button"
+              className="min-h-11 px-3 py-2 rounded-lg bg-gray-200 text-gray-900 disabled:opacity-40"
+              disabled={safePage <= 0}
+              onClick={() => setListPage((p) => Math.max(0, p - 1))}
+            >
+              ←
+            </button>
+            <p className="text-sm text-gray-700 tabular-nums">
+              {safePage + 1} / {pageCount} · {filtered.length}
+            </p>
+            <button
+              type="button"
+              className="min-h-11 px-3 py-2 rounded-lg bg-gray-200 text-gray-900 disabled:opacity-40"
+              disabled={safePage >= pageCount - 1}
+              onClick={() => setListPage((p) => Math.min(pageCount - 1, p + 1))}
+            >
+              →
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {openRow && (
-        <div className="mt-4 p-4 border border-gray-200 rounded-lg bg-white">
-          <h3 className="font-bold text-gray-900 mb-2">Карточка {openRow.transfer_number}</h3>
+        <div className="p-4 border border-indigo-200 rounded-lg bg-white scroll-mt-4" data-transfer-card>
+          <div className="mb-2 flex items-start justify-between gap-2">
+            <h3 className="font-bold text-gray-900">Карточка {openRow.transfer_number}</h3>
+            <button type="button" className="px-3 py-1.5 rounded-lg bg-gray-200 text-gray-900" onClick={closeTransferCard}>
+              Закрыть
+            </button>
+          </div>
           <p className="text-sm text-gray-700 mb-1">
             {cityName(openRow.from_city_id)} → {cityName(openRow.to_city_id)}
           </p>
@@ -624,6 +790,7 @@ export default function TransfersPanel({
                       <label className="flex items-center gap-1">
                         Получить сейчас
                         <input
+                          data-transfer-recv
                           type="number"
                           className="w-24 px-2 py-1 border border-gray-300 rounded bg-white"
                           value={recvQty[item.product_id] ?? ''}
@@ -633,6 +800,7 @@ export default function TransfersPanel({
                       <label className="flex items-center gap-1">
                         Недостача
                         <input
+                          data-transfer-lost
                           type="number"
                           className="w-24 px-2 py-1 border border-gray-300 rounded bg-white"
                           value={lostQty[item.product_id] ?? ''}
@@ -656,6 +824,7 @@ export default function TransfersPanel({
                 {busy ? 'Сохранение…' : 'Подтвердить получение'}
               </button>
               <input
+                data-shortage-reason
                 placeholder="Причина недостачи"
                 value={shortageReason}
                 onChange={(e) => setShortageReason(e.target.value)}
@@ -692,7 +861,7 @@ export default function TransfersPanel({
             <ul className="text-sm text-gray-800 space-y-1">
               {events.map((e) => (
                 <li key={e.id}>
-                  {new Date(e.created_at).toLocaleString('ru-KZ')} · {transferStatusLabel(e.action)} ·{' '}
+                  {new Date(e.created_at).toLocaleString('ru-KZ')} · {transferEventLabel(e.action, openTotals.received)} ·{' '}
                   {who(e.actor_id)}
                   {e.action === 'cancelled' && e.details && typeof e.details.reason === 'string' && e.details.reason
                     ? ` · ${e.details.reason}`
@@ -706,6 +875,7 @@ export default function TransfersPanel({
           )}
         </div>
       )}
+      </div>
     </section>
   );
 }

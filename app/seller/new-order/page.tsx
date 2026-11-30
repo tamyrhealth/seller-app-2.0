@@ -251,7 +251,11 @@ export default function NewOrderPage() {
 
   useEffect(() => {
     if (cart.length === 0 && profile?.id) {
-      releaseConfirmedOrderAttempt(profile.id);
+      try {
+        releaseConfirmedOrderAttempt(profile.id);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Нельзя подготовить ключ операции.');
+      }
     }
   }, [cart.length, profile?.id]);
 
@@ -679,8 +683,10 @@ export default function NewOrderPage() {
               </div>
               {orderType !== 'debt' && (
                 <div>
-                  <label className="block text-sm font-medium mb-1 text-gray-900">{t('newOrder.commentOptional')}</label>
+                  <label htmlFor="seller-new-order-comment" className="block text-sm font-medium mb-1 text-gray-900">{t('newOrder.commentOptional')}</label>
                   <input
+                    id="seller-new-order-comment"
+                    data-new-order-comment
                     type="text"
                     value={comment}
                     onChange={(e) => setComment(e.target.value)}
@@ -688,7 +694,7 @@ export default function NewOrderPage() {
                   />
                 </div>
               )}
-              <div className="sticky bottom-20 left-0 right-0 z-30 bg-white border-t border-gray-200 py-3 -mx-3 px-3 md:static md:border-0 md:py-0 md:mx-0 space-y-2">
+              <div className="sticky app-sticky-above-nav left-0 right-0 z-30 bg-white border-t border-gray-200 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] -mx-3 px-3 md:static md:border-0 md:py-0 md:mx-0 md:pb-0 space-y-2">
                 {similarWarning.length > 0 ? (
                   <SimilarOrdersWarning
                     matches={similarWarning}

@@ -56,6 +56,21 @@ export function formatInstantDmy(iso: string | null | undefined, tz: string = DE
   return formatYmdDmy(ymdInTz(d, tz));
 }
 
+/** Instant → DD.MM.YYYY, HH:MM в Asia/Almaty. */
+export function formatInstantAlmaty(iso: string | null | undefined, tz: string = DEFAULT_TZ): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const day = formatYmdDmy(ymdInTz(d, tz));
+  const time = d.toLocaleTimeString('ru-KZ', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return `${day}, ${time}`;
+}
+
 /** Сдвиг календарного дня YYYY-MM-DD в TZ (Казахстан UTC+5 без DST). */
 export function addDaysYmd(dateStr: string, days: number, tz: string = DEFAULT_TZ): string {
   const noon = new Date(`${dateStr}T12:00:00+05:00`);

@@ -1,4 +1,9 @@
-import { findKzGeoCity, type KzGeoCity } from '@/lib/kzCityCoords';
+import {
+  findMapLocationGeo,
+  isApproximateMapLocation,
+  mapWarehouseDisplayName,
+  type KzGeoCity,
+} from '@/lib/kzCityCoords';
 import { KZ_OUTLINE } from '@/lib/kzMapOutline';
 
 export const MAP_VB_W = 1000;
@@ -39,6 +44,7 @@ export type MapSeller = {
   name: string;
   address: string | null;
   isActive: boolean;
+  approxLocation: boolean;
   stocks: MapStockRow[];
   negativeCount: number;
 };
@@ -63,6 +69,14 @@ export type MapSelection = {
   expandedGeoId: string | null;
   selectedCityId: string | null;
   selectedTransferGroupId: string | null;
+  selectedTransferId: string | null;
+};
+
+export const EMPTY_MAP_SELECTION: MapSelection = {
+  expandedGeoId: null,
+  selectedCityId: null,
+  selectedTransferGroupId: null,
+  selectedTransferId: null,
 };
 
 export type MapClickTarget =
@@ -214,9 +228,10 @@ function buildSeller(
   const stocks = (stocksByCity.get(city.id) || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   return {
     cityId: city.id,
-    name: city.name,
+    name: mapWarehouseDisplayName(city.name),
     address: city.address?.trim() ? city.address.trim() : null,
     isActive: city.is_active !== false,
+    approxLocation: isApproximateMapLocation(city.name),
     stocks,
     negativeCount: stocks.filter((s) => s.qtyOnHand < 0).length,
   };
@@ -251,7 +266,7 @@ export function buildAdminMap(input: {
   for (const city of input.cities) {
     if (!city.id) continue;
     const seller = buildSeller(city, stocksByCity);
-    const geo = findKzGeoCity(city.name);
+    const geo = findMapLocationGeo(city.name);
     if (!geo) {
       unknown.push(seller);
       continue;
@@ -284,19 +299,34 @@ export function buildAdminMap(input: {
 
 export function reduceMapClick(state: MapSelection, target: MapClickTarget, marker?: MapGeoMarker | null): MapSelection {
   if (target.type === 'background') {
-    return { expandedGeoId: null, selectedCityId: null, selectedTransferGroupId: null };
+    return { ...EMPTY_MAP_SELECTION };
   }
   if (target.type === 'seller') {
-    return { expandedGeoId: target.geoId, selectedCityId: target.cityId, selectedTransferGroupId: null };
+    return {
+      expandedGeoId: target.geoId,
+      selectedCityId: target.cityId,
+      selectedTransferGroupId: null,
+      selectedTransferId: null,
+    };
   }
   const sellers = marker?.sellers || [];
   if (sellers.length <= 1) {
-    return { expandedGeoId: null, selectedCityId: sellers[0]?.cityId || null, selectedTransferGroupId: null };
+    return {
+      expandedGeoId: null,
+      selectedCityId: sellers[0]?.cityId || null,
+      selectedTransferGroupId: null,
+      selectedTransferId: null,
+    };
   }
   if (state.expandedGeoId === target.geoId) {
-    return { expandedGeoId: null, selectedCityId: null, selectedTransferGroupId: null };
+    return { ...EMPTY_MAP_SELECTION };
   }
-  return { expandedGeoId: target.geoId, selectedCityId: null, selectedTransferGroupId: null };
+  return {
+    expandedGeoId: target.geoId,
+    selectedCityId: null,
+    selectedTransferGroupId: null,
+    selectedTransferId: null,
+  };
 }
 
 export function geoMarkerLabel(marker: MapGeoMarker, lang: 'ru' | 'kz'): string {

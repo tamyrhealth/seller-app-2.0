@@ -14,6 +14,15 @@ import {
 } from '@/lib/productCost';
 import { PRODUCT_CATALOG_SELECT, type Product } from '@/lib/types';
 import { useTranslation } from '@/lib/i18n';
+import { WAC_SYSTEM_STATUS_RPC } from '@/lib/wacPurchaseLots';
+import {
+  displayedCatalogUnit,
+  parseWacCatalogCosts,
+  wacItemsByProduct,
+  WAC_CATALOG_COSTS_RPC,
+  type WacCatalogCostItem,
+} from '@/lib/wacCatalogCost';
+import { parseWacSystemStatus, type WacFinanceStatus } from '@/lib/wacFinance';
 
 function formatMoney(n: number) {
   return new Intl.NumberFormat('ru-KZ', { maximumFractionDigits: 0 }).format(n);
@@ -56,6 +65,8 @@ export default function AdminProductsPage() {
   });
   const [showArchived, setShowArchived] = useState(false);
   const [costBackendReady, setCostBackendReady] = useState(false);
+  const [wacStatus, setWacStatus] = useState<WacFinanceStatus>('preparing');
+  const [wacById, setWacById] = useState<Map<string, WacCatalogCostItem>>(new Map());
 
   const filtered = products.filter(
     (p) =>
@@ -69,7 +80,14 @@ export default function AdminProductsPage() {
 
   async function load() {
     const { data } = await supabase.from('products').select(PRODUCT_CATALOG_SELECT).order('name');
-    const { data: costs, error: costError } = await supabase.rpc('admin_product_costs');
+    const [{ data: costs, error: costError }, statusRes, wacRes] = await Promise.all([
+      supabase.rpc('admin_product_costs'),
+      supabase.rpc(WAC_SYSTEM_STATUS_RPC),
+      supabase.rpc(WAC_CATALOG_COSTS_RPC),
+    ]);
+    const nextStatus = parseWacSystemStatus(statusRes.error ? null : statusRes.data);
+    setWacStatus(nextStatus);
+    setWacById(wacItemsByProduct(parseWacCatalogCosts(wacRes.error ? null : wacRes.data).items));
     if (costError) {
       setCostBackendReady(false);
       setProducts(mergeProductCosts((data || []) as Product[], []));
@@ -269,13 +287,15 @@ export default function AdminProductsPage() {
                 <input
                   type="number"
                   placeholder={
-                    costBackendReady
-                      ? 'Себестоимость (не розница). Пусто = не указана'
-                      : 'Себестоимость будет доступна после SQL-миграции'
+                    wacStatus === 'active'
+                      ? t('products.wacNotCatalog')
+                      : costBackendReady
+                        ? 'Себестоимость (не розница). Пусто = не указана'
+                        : 'Себестоимость будет доступна после SQL-миграции'
                   }
                   value={form.cost_price}
                   onChange={(e) => setForm({ ...form, cost_price: e.target.value })}
-                  disabled={!costBackendReady}
+                  disabled={!costBackendReady || wacStatus === 'active'}
                   className="px-3 py-2 border border-gray-300 rounded bg-white text-gray-900 disabled:bg-gray-100"
                 />
                 <label className="flex items-center gap-2 text-gray-900">
@@ -323,8 +343,23 @@ export default function AdminProductsPage() {
                     <p className="text-sm text-gray-600">
                       {p.category || '-'} · розница {formatMoney(p.price_retail)} ₸ / {unitLabel(p.unit)}
                       {' · '}
-                      себестоимость{' '}
-                      {p.cost_price == null ? 'не указана' : `${formatMoney(p.cost_price)} ₸`}
+                      {(() => {
+                        const shown = displayedCatalogUnit({
+                          wacStatus,
+                          catalogCost: p.cost_price ?? null,
+                          wacItem: wacById.get(p.id),
+                        });
+                        if (shown.source === 'catalog') {
+                          return `себестоимость ${shown.unit == null ? 'не указана' : `${formatMoney(shown.unit)} ₸`}`;
+                        }
+                        if (shown.source === 'live') {
+                          return `${t('products.wacLive')}: ${formatMoney(shown.unit || 0)} ₸`;
+                        }
+                        if (shown.source === 'last_known') {
+                          return `${t('products.wacLastKnown')}: ${formatMoney(shown.unit || 0)} ₸`;
+                        }
+                        return t('products.wacMissing');
+                      })()}
                     </p>
                   </div>
                   <div className="flex gap-2">

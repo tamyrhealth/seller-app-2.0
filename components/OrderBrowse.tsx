@@ -39,7 +39,7 @@ function formatPaymentType(pt: string | null | undefined): string {
 }
 
 const LIST_SELECT =
-  'id, order_number, created_at, total_sum, status, payment_type, city_id, seller_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date';
+  'id, order_number, created_at, sold_at, total_sum, status, payment_type, city_id, seller_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date, is_historical';
 
 const DETAIL_SELECT = `${LIST_SELECT}, comment, fulfilled_at, debt_due_at, debt_paid_at, debt_customer_name, debt_customer_phone, debt_note, customer_name, customer_phone, order_items(id, product_name_snapshot, qty, price, line_sum, is_gift)`;
 
@@ -150,12 +150,12 @@ export default function OrderBrowse() {
           value={numberSearch}
           onChange={(e) => setNumberSearch(e.target.value)}
           placeholder={`${t('common.search')} N000001`}
-          className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+          className="min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 text-base"
         />
         <select
           value={filterCity}
           onChange={(e) => setFilterCity(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+          className="min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
         >
           <option value="">{t('admin.allCities')}</option>
           {cities.map((c) => (
@@ -167,7 +167,7 @@ export default function OrderBrowse() {
         <select
           value={filterSeller}
           onChange={(e) => setFilterSeller(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+          className="min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
         >
           <option value="">{t('admin.allSellers')}</option>
           {sellers.map((s) => (
@@ -179,7 +179,7 @@ export default function OrderBrowse() {
         <select
           value={filterStatus}
           onChange={(e) => setFilterStatus(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+          className="min-h-11 px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
         >
           <option value="">{t('admin.allStatuses')}</option>
           <option value="confirmed">{t('orders.status.confirmed')}</option>
@@ -192,7 +192,40 @@ export default function OrderBrowse() {
       ) : orders.length === 0 ? (
         <p className="text-gray-600">{t('orders.noData')}</p>
       ) : (
-        <TableScroll className="rounded-lg border border-gray-200" minWidth="40rem">
+        <>
+        <div className="lg:hidden space-y-2">
+          {orders.map((o) => (
+            <button
+              type="button"
+              key={o.id}
+              onClick={() => setSelectedId(o.id)}
+              className="w-full text-left rounded-xl border border-gray-200 bg-white p-3 min-h-11"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="font-medium text-gray-900 truncate">{displayOrderNumber(o)}</p>
+                <p className="tabular-money shrink-0 text-gray-900">{formatMoney(o.total_sum)} ₸</p>
+              </div>
+              <p className="mt-1 text-xs text-gray-600 truncate">
+                {formatDate(o.sold_at || o.created_at)} · {cityMap.get(o.city_id) || '—'} · {sellerMap.get(o.seller_id) || '—'}
+              </p>
+              <p className="mt-1">
+                <span
+                  className={`px-2 py-0.5 text-xs font-medium rounded ${
+                    isCanceledStatus(o.status) ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-800'
+                  }`}
+                >
+                  {t(orderStatusI18nKey(o.status))}
+                </span>
+                {o.is_preorder ? <span className="ml-1 text-xs text-gray-500">{t('admin.preorderBadgeShort')}</span> : null}
+                {o.is_debt ? <span className="ml-1 text-xs text-orange-600">{t('admin.debtBadgeShort')}</span> : null}
+                {o.is_historical ? (
+                  <span className="ml-1 text-xs text-slate-700">{t('admin.historicalBadge')}</span>
+                ) : null}
+              </p>
+            </button>
+          ))}
+        </div>
+        <TableScroll className="hidden lg:block rounded-lg border border-gray-200" minWidth="40rem">
           <table className="w-full min-w-[640px] text-sm">
             <thead className="bg-gray-100 text-gray-900">
               <tr>
@@ -209,10 +242,10 @@ export default function OrderBrowse() {
               {orders.map((o) => (
                 <tr key={o.id} className="border-t border-gray-200">
                   <td className="p-2 whitespace-nowrap font-medium text-gray-900">{displayOrderNumber(o)}</td>
-                  <td className="p-2 whitespace-nowrap text-gray-900">{formatDate(o.created_at)}</td>
+                  <td className="p-2 whitespace-nowrap text-gray-900">{formatDate(o.sold_at || o.created_at)}</td>
                   <td className="p-2 whitespace-nowrap text-gray-900">{cityMap.get(o.city_id) || '—'}</td>
                   <td className="p-2 whitespace-nowrap text-gray-900">{sellerMap.get(o.seller_id) || '—'}</td>
-                  <td className="p-2 text-right whitespace-nowrap text-gray-900">{formatMoney(o.total_sum)} ₸</td>
+                  <td className="p-2 text-right whitespace-nowrap text-gray-900 tabular-money">{formatMoney(o.total_sum)} ₸</td>
                   <td className="p-2">
                     <span
                       className={`px-2 py-0.5 text-xs font-medium rounded ${
@@ -227,9 +260,12 @@ export default function OrderBrowse() {
                     {o.is_debt ? (
                       <span className="ml-1 text-xs text-orange-600">{t('admin.debtBadgeShort')}</span>
                     ) : null}
+                    {o.is_historical ? (
+                      <span className="ml-1 text-xs text-slate-700">{t('admin.historicalBadge')}</span>
+                    ) : null}
                   </td>
                   <td className="p-2">
-                    <button type="button" onClick={() => setSelectedId(o.id)} className="text-blue-600 hover:underline">
+                    <button type="button" onClick={() => setSelectedId(o.id)} className="min-h-11 px-2 text-blue-700 underline">
                       {t('admin.details')}
                     </button>
                   </td>
@@ -238,12 +274,13 @@ export default function OrderBrowse() {
             </tbody>
           </table>
         </TableScroll>
+        </>
       )}
 
       {detail && (
-        <div className="fixed inset-0 bg-black/30 flex items-center justify-center p-4 z-50" onClick={() => setSelectedId(null)}>
+        <div className="fixed inset-0 bg-black/30 flex items-end sm:items-center justify-center p-0 sm:p-4 z-50" onClick={() => setSelectedId(null)}>
           <div
-            className="bg-white rounded-xl p-6 max-w-md w-full max-h-[80vh] overflow-auto"
+            className="bg-white rounded-t-2xl sm:rounded-xl p-4 sm:p-6 max-w-md w-full max-h-[min(92dvh,var(--app-vvh,92dvh))] overflow-auto pb-[max(1rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="font-bold mb-2 text-gray-900">
@@ -269,7 +306,7 @@ export default function OrderBrowse() {
               )}
             </p>
             <p className="text-gray-900">
-              {t('admin.date')}: {formatDate(detail.created_at)}
+              {t('admin.date')}: {formatDate(detail.sold_at || detail.created_at)}
             </p>
             <p className="text-gray-900">
               {t('admin.city')}: {cityMap.get(detail.city_id) || '—'}
@@ -278,7 +315,7 @@ export default function OrderBrowse() {
               {t('admin.seller')}: {sellerMap.get(detail.seller_id) || '—'}
             </p>
             <p className="text-gray-900">
-              {t('admin.amount')}: {formatMoney(detail.total_sum)} ₸
+              {t('admin.amount')}: <span className="tabular-money">{formatMoney(detail.total_sum)} ₸</span>
             </p>
             <p className="text-gray-900">
               {t('common.payment')}: {formatPaymentType(detail.payment_type)}
@@ -329,7 +366,7 @@ export default function OrderBrowse() {
             <button
               type="button"
               onClick={() => setSelectedId(null)}
-              className="mt-4 w-full py-2 bg-gray-300 rounded-lg hover:bg-gray-400"
+              className="mt-4 w-full min-h-11 py-2 bg-gray-300 rounded-lg"
             >
               {t('common.close')}
             </button>
