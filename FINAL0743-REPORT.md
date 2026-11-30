@@ -1,107 +1,70 @@
-# FINAL-07.4.3 — Preview TEST bind + GRANT patch close-out
+# FINAL-07.4.3 — CLOSED PASS
 
-Дата: 2026-11-30. Production / master / maintenance lock / Standard Protection / `imbir-muslima.com` **не изменялись**. FINAL-07.5 **не начат**.
+Дата закрытия: 2026-11-30. Production / master / maintenance lock / Standard Protection / `imbir-muslima.com` **не изменялись**. FINAL-07.5 **не начат**.
 
-## Статус этапа: BLOCKED (staff seed)
+## Статус: CLOSED PASS
 
-ACL patch и admin Preview **PASS**. Manager/seller живые JWT-проверки и браузер этих ролей **BLOCKED**: нужен скрытый seed паролей владельцем (синтетические `manager.test@example.test` / `seller.test@example.test`). SQL dump `pg_default_acl` и `has_function_privilege` по всем `__session_body`/`*_internal` сигнатурам **не повторялся агентом** (нет Database password); покрытие — apply-транзакция владельца + REST PGRST202.
+Hosted TEST `vgfsbmmcsphmuweklvby`. Ветка `preview/final-07.5`. Preview alias `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app`.
 
-| Шаг | Статус |
-|---|---|
-| Preview URL + anon JWT = TEST `vgfsbmmcsphmuweklvby` | PASS |
-| Production URL + anon = PROD (не смешивать) | PASS |
-| GRANT SELECT `profiles` | PASS |
-| Вход TEST admin + профиль | PASS |
-| Preview service_role probe (admin Bearer, затем endpoint удалён) | PASS (`ok=true`), затем удалён из git |
-| GRANT_APP_TABLE_PATCH apply + SQL CASE verify | PASS (владелец: `GRANT_APP_TABLE_PATCH_DONE`) |
-| Default privileges в patch SQL | PASS (REVOKE ALL tables/functions from PUBLIC/anon; tables from authenticated; postgres-role defaults) |
-| Hosted dump `pg_default_acl` агентом | BLOCKED (нет DB password) |
-| Internals REST (`confirm_order__session_body`, `seller_ledger_post_internal`) | PASS (HTTP 404 PGRST202, не в schema cache) |
-| `confirm_order` authenticated | PASS (400 P0001 бизнес-валидация, не 42501) |
-| anon tables / `admin_begin_setup` | PASS (42501) |
-| Admin pages: dashboard, orders, products, finance, users | PASS (данные/навигация, нет `permission denied` в теле) |
-| `POST /api/admin/users/profile` на живом Preview до этого push | 404 (маршрут не был в деплое) |
-| Manager/seller JWT + UI | **BLOCKED** до seed |
-| tsc / clean `next build` | PASS (`node node_modules/typescript/bin/tsc --noEmit`; `next build` dist `.next-final0743`; route `/api/admin/users/profile` в манифесте; probe route отсутствует) |
-| commit/push только `preview/final-07.5` | после этого отчёта |
+| Шаг | Статус | Доказательство |
+|---|---|---|
+| Preview env = TEST, Production ≠ TEST | PASS | anon JWT `ref` |
+| GRANT SELECT `profiles` + GRANT_APP_TABLE_PATCH | PASS | `GRANT_APP_TABLE_PATCH_DONE` + CASE verify владельца |
+| Staff seed manager+seller | PASS | `SEED_TEST_STAFF_DONE` manager_ready/seller_ready |
+| Profile API | PASS | admin edit **200**; без токена **401**; manager/seller **403**; нет `service_role` в JSON |
+| REST PATCH profiles role/city/is_active | PASS | **403 42501** все роли |
+| cost / finance / WAC table SELECT | PASS | **42501** |
+| Internals REST | PASS | `confirm_order__session_body`+payload **42501**; `seller_ledger_post_internal` PGRST202 |
+| Admin/manager/seller UI Preview | PASS | кабинеты грузятся; чужие кабинеты редирект; console error/reject пусто |
+| Hosted SQL close verify | PASS | **`GRANT_CLOSE_SQL_VERIFY_PASS`** |
+| Probe endpoint | PASS | удалён (commit `29122f2`) |
+| Local ACL regression | PASS | `GRANT_CLOSE_SQL_VERIFY_ACCEPT_PASS` |
 
-## SQL verify владельца (после COMMIT)
+### Hosted SQL (финальный прогон владельца)
 
-- `profiles` SELECT=true, INSERT/UPDATE=false
-- `cities` SELECT/INSERT=true
-- `orders` SELECT=true, INSERT=false
-- `inventory` UPDATE=false
-- `products.name` SELECT=true, `products.cost_price` SELECT=false
-- `order_items.qty` SELECT=true, `cost_price_snapshot` SELECT=false
-- finance/WAC table SELECT=false
-- `product_cost_ledger` SELECT=true
-- anon `admin_begin_setup` EXECUTE=false
-- authenticated `get_user_role` EXECUTE=true
-- PUBLIC EXECUTE=0 (было 178)
-- authenticated TRUNCATE/REFERENCES/TRIGGER=0
-- anon table privileges=0
+- `public_execute=0`
+- `public_exec_effective=0` (`aclexplode` + `grantee=0` + `acldefault` при NULL)
+- `auth_truncate=0`, `auth_references=0`, `auth_trigger=0`
+- `anon_table_privs=0`
+- 38 `__session_body` / `*_internal`: `auth_exec=false`, `anon_exec=false`, `public_exec=false`, SECURITY DEFINER
+- `public_owners`: class **54 postgres**, function **301 postgres** (нет `supabase_admin`)
+- fail-closed DO завершён без EXCEPTION
 
-Повтор hosted: `supabase/test/run_final075_grant_exec_internal_verify.sql` (fail-closed если `session_body`/`_internal` EXECUTE у authenticated/anon).
+Пустые `orders` **не** считаются доказательством полной изоляции строк. Это ограничение 07.4.3; изоляция на непустой базе — **FINAL-07.5**.
 
-## Воспроизводимый TEST ACL (не Production)
+Seller без `city_id` — seed, не GRANT-дефект.
 
-Файлы:
+## Воспроизводимый TEST ACL
 
-1. Точечно: GRANT SELECT `profiles` (если login «Профиль не найден» / 42501).
-2. `supabase/test/run_final075_grant_app_table_patch.sql` через `scripts/final075-grant-app-table-patch.ps1 -Confirm GRANT-APP-TABLE-PATCH-VGFSBMMCSPHMUWEKLVBY`
-3. Verify: `run_final075_grant_app_table_patch_verify.sql`, `run_final075_grant_exec_internal_verify.sql`
-4. Rollback: `run_final075_grant_app_table_patch_rollback.sql`
+1. При login 42501 на profiles: `scripts/final075-grant-profiles-select.ps1`
+2. Patch: `scripts/final075-grant-app-table-patch.ps1 -Confirm GRANT-APP-TABLE-PATCH-VGFSBMMCSPHMUWEKLVBY` → `supabase/test/run_final075_grant_app_table_patch.sql`
+3. Verify: `scripts/final075-grant-close-sql-verify.ps1 -Confirm GRANT-CLOSE-SQL-VERIFY-VGFSBMMCSPHMUWEKLVBY`
+4. Rollback: `supabase/test/run_final075_grant_app_table_patch_rollback.sql`
+5. Lab: `scripts/final075-grant-close-sql-verify-accept.ps1`
 
-Правила patch:
+Правила patch: нет GRANT ALL; нет EXECUTE ON ALL FUNCTIONS; нет authenticated TRUNCATE/REFERENCES/TRIGGER; anon без таблиц; cost columns без SELECT; `profiles` без INSERT/UPDATE (запись — `/api/admin/users/*` + service_role).
 
-- Нет GRANT ALL; нет authenticated TRUNCATE/REFERENCES/TRIGGER; anon без таблиц.
-- EXECUTE не `ON ALL FUNCTIONS`: RLS helpers + именованный список app RPC (без `__session_body` / `*_internal`).
-- `profiles` только SELECT; запись через service_role `/api/admin/users/*`.
-- `products`/`order_items` — колоночный GRANT без SELECT себестоимости.
-- finance/WAC/purchase events — REVOKE table у authenticated (доступ через admin RPC).
-- Default privileges: REVOKE ALL tables from PUBLIC/anon/authenticated; functions from PUBLIC/anon; плюс `FOR ROLE postgres` если роль доступна.
+## Правила дальнейшей разработки (обязательные)
 
-Preflight parser: `Assert-Final075GrantPatchPreflight` сравнивает поля `db|absent|true|N` / `present` **точно** (не `-match LOCK`; `nolock` ≠ lock).
+1. **Миграции приложения только под `postgres`** (Session pooler `postgres.<TEST_REF>` / тот же owner, что `public_owners`). Не CREATE от `supabase_admin` — его default ACL выдаёт anon/authenticated ALL.
+2. **Явные минимальные GRANT** на каждый новый объект. Не полагаться на default privileges и не `GRANT … TO PUBLIC`.
+3. **После каждой миграции** — автоматический ACL/RLS/SECURITY DEFINER verify (fail-closed): `final075_acl_failclosed.sql` + `final075_acl_public_exec_guard.sql` + RLS policies + `prosecdef` internals без EXECUTE у API-ролей.
+4. Проверять **global** (`defaclnamespace=0`) и **schema-specific** default privileges; `aclexplode`; NULL ACL через `acldefault`.
+5. **Не менять системные ACL Supabase** (`supabase_admin` dashboard defaults) без отдельного обоснования. Hosted: `postgres` defaults безопасны для app-объектов; `supabase_admin` defaults опасны только при владении объектами.
 
-## Profile API (код)
+## Production ACL preflight (обязательно перед FINAL-07.6)
 
-`POST /api/admin/users/profile`: Bearer → `requireActiveAdmin` (JWT user, `profiles.role=admin`, `is_active`, `check_active_auth_session` = `allowed` fail-closed) → UUID `id`/`city_id`, `op` link|edit, role allowlist, generic errors, без echo PostgREST, без service_role в JSON. Клиент `/admin/users` больше не делает upsert с user JWT.
+Не копировать TEST patch / grant_align / ops TRUNCATE / service_role 350 вслепую.
 
-Живой негатив до deploy: маршрут 404. После этого push — повторить: admin Bearer 200; manager/seller/anon 401/403; без service_role в ответе.
+Read-only на PROD `vkdoosnksmezigdrqsxx` **под lock**:
 
-## Staff seed (одна команда, синтетика)
-
-Manager profile уже есть (`TEST Manager` на `/admin/users`). Seller Auth+profile = 0.
-
-```powershell
-# TEST service_role в буфер, затем:
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\final075-seed-test-staff.ps1 -KeyFromClipboard -Confirm SEED-TEST-STAFF-VGFSBMMCSPHMUWEKLVBY
-```
-
-Скрытый ввод паролей manager и seller (≥10). Production URL отказ. Не трогает admin password.
-
-## Live REST (admin JWT, TEST ref)
-
-| Вызов | Результат |
-|---|---|
-| GET orders | 200 `[]` |
-| GET products `cost_price` | 42501 |
-| GET finance / WAC tables | 42501 |
-| INSERT orders / PATCH profiles.role / UPDATE inventory | 42501 |
-| anon GET orders / RPC `admin_begin_setup` | 42501 |
-| RPC `confirm_order` | 400 P0001 city_id/seller_id |
-| RPC internals | 404 PGRST202 |
-
-## Browser (TEST Admin, Preview alias, SSO)
-
-`/admin`, `/admin/orders`, `/admin/products`, `/admin/finance`, `/admin/users` — загрузка после «Загрузка...», навигация, `TEST Admin` + `TEST Manager` на users, нет `permission denied` в `document.body`. Network/console агентом не дампились как HAR; тело страниц без GRANT-ошибок.
-
-## Production preflight (FINAL-07.6, не сейчас)
-
-Не копировать TEST grant_align / service_role 350 / ops TRUNCATE. Сверить effective `has_*_privilege` (PUBLIC+authenticated). Запрет cost SELECT, profile DML, ALL FUNCTIONS, TRUNCATE/REFERENCES/TRIGGER, anon tables. Сравнить с TEST **после** этого patch.
+1. Snapshot table/column/function ACL vs живые вызовы UI/API.
+2. Effective `has_*_privilege` + `aclexplode`/`grantee=0`/`acldefault` (не только `information_schema` grantee=authenticated).
+3. `public_owners` — только ожидаемые роли; нет app-объектов у `supabase_admin`.
+4. Default ACL global+public для ролей-владельцев.
+5. Запрет: authenticated TRUNCATE/REFERENCES/TRIGGER; anon tables; PUBLIC EXECUTE; cost SELECT; profiles INSERT/UPDATE у authenticated; EXECUTE internals/`__session_body`.
+6. Сопоставить с TEST **после** этого patch, затем отдельный PROD apply-скрипт, не `psql` TEST-файла на PROD.
 
 ## Далее
 
-1. Владелец: staff seed (команда выше) → живые manager/seller.
-2. После READY этого push: profile API + повтор admin crawl.
-3. FINAL-07.5 — только отдельная команда. Не master / не Promote.
+План: `FINAL075-PLAN.md`. Старт только по отдельной команде. Не master / не Promote.

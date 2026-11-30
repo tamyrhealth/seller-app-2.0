@@ -4,7 +4,12 @@
 SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS sig,
        p.prosecdef AS secdef,
        has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec,
-       has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec
+       has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
+       EXISTS (
+         SELECT 1
+         FROM aclexplode(COALESCE(p.proacl, acldefault('f'::"char", p.proowner))) e
+         WHERE e.grantee = 0 AND e.privilege_type = 'EXECUTE'
+       ) AS public_exec
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'
@@ -12,12 +17,11 @@ WHERE n.nspname = 'public'
 ORDER BY 1;
 
 SELECT defaclrole::regrole AS role,
-       defaclnamespace::regnamespace AS nsp,
+       CASE WHEN defaclnamespace = 0 THEN '(global)' ELSE defaclnamespace::regnamespace::text END AS nsp,
        defaclobjtype,
        defaclacl::text AS acl
 FROM pg_default_acl
-WHERE defaclnamespace = 'public'::regnamespace
-ORDER BY 1, 3;
+ORDER BY 1, 2, 3;
 
 DO $$
 DECLARE

@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 **BLOCKED (staff seed)**: GRANT_APP_TABLE_PATCH на TEST **применён** (`GRANT_APP_TABLE_PATCH_DONE`), TEST admin Preview pages **PASS**, probe endpoint **удалён**. Manager/seller JWT **не** PASS до `final075-seed-test-staff.ps1`. FINAL-07.5 **не начат**. Lock **включён**. Отчёт: `FINAL0743-REPORT.md`.
+**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 **CLOSED PASS** (`GRANT_CLOSE_SQL_VERIFY_PASS`; public_owners postgres 54/301; 38 internals без EXECUTE у API/PUBLIC). FINAL-07.5 **не начат** — план `FINAL075-PLAN.md`. Lock **включён**. Отчёт: `FINAL0743-REPORT.md`.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -320,7 +320,7 @@ powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\final04b2-liv
 
 **FINAL-07.4.2 (2026-11-28, CLOSED PASS):** `SEED_AUTH_PROFILES_READY`. admin=1, manager=1, profiles=2, seller=0, cities/products/orders=0. Оба profiles-триггера на месте. Auth users reused, пароли не менялись. Seed/миграции/GRANT не повторять. Отчёт: `FINAL0742-REPORT.md`.
 
-**FINAL-07.4.3 (2026-11-30, GRANT patch PASS, staff seed BLOCKED):** ветка `preview/final-07.5`. `origin/master` = `4ca41d8`. Fix commit `7f80a695b8bf040f74f8d67480fefdb243ba9a1f` (после ERROR на `0063d51`).
+**FINAL-07.4.3 (2026-11-30, CLOSED PASS):** ветка `preview/final-07.5`. Hosted TEST ACL + Preview роли + Profile API + SQL verify. Пустые orders **не** = полная изоляция (это 07.5). `origin/master` = `4ca41d8`. Fix commit `7f80a695b8bf040f74f8d67480fefdb243ba9a1f` (после ERROR на `0063d51`).
 
 Почему локальный tsc/`next build` прошёл, а Vercel нет: `next build` typecheck’ит `scripts/` (`tsconfig` `**/*.ts`). В `0063d51` уже был `MapSelection.selectedTransferId` и `ParsedInvoice.invoice_date/time`, а фикстуры в `scripts/check-admin-map.ts` / `scripts/check-assistant-invoice-daily.ts` отстали. Локальный tsc шёл по грязному дереву, где map-скрипт уже был поправлен, но не входил в commit. Vercel клонирует только git.
 
@@ -332,14 +332,15 @@ Vercel `dpl_8ZWWXSqhgx37ttNFggLCzZ7t1LPp`: Branch `preview/final-07.5`, Commit `
 
 TEST ACL: `supabase/test/run_final075_grant_app_table_patch.sql` применён владельцем. Профили: только SELECT у authenticated; запись — `POST /api/admin/users/profile` + `requireActiveAdmin`. Internals/`__session_body` не в GRANT-списке; REST PGRST202. PUBLIC EXECUTE=0. Воспроизведение и Production preflight: `FINAL0743-REPORT.md`.
 
-Staff: `scripts/final075-seed-test-staff.ps1 -KeyFromClipboard -Confirm SEED-TEST-STAFF-VGFSBMMCSPHMUWEKLVBY` (синтетика, скрытые пароли). До этого manager/seller live **BLOCKED**.
+Staff: `SEED_TEST_STAFF_DONE`. Profile API admin **200**, manager/seller **403**. Internals: session_body **42501**; ledger_internal не в cache. SQL: `GRANT_CLOSE_SQL_VERIFY_PASS` (PUBLIC execute 0 effective, TRUNCATE/REFERENCES/TRIGGER 0, anon tables 0, 38 internals без exec, owners postgres).
+
+**Правила после 07.4.3:** миграции только `postgres`; явные минимальные GRANT; post-migration ACL/RLS/secdef verify (`final075_acl_failclosed.sql`); global+schema default ACL; не трогать `supabase_admin` defaults без обоснования. Подробности: `FINAL0743-REPORT.md`.
 
 **Далее (только по явной команде):**
 
-1. Владелец: staff seed (команда выше). После READY push — profile API + manager/seller crawl.
-2. **FINAL-07.5** — не начинать, пока 07.4.3 не CLOSE PASS (сейчас BLOCKED на seed).
-3. **FINAL-07.6** — production SETUP **под lock**. Сначала read-only Production ACL (не копировать TEST grant_align; см. `FINAL0743-REPORT.md`).
-4. Не пушить `master`. Не Promote.
+1. **FINAL-07.5** — синтетика + непустая изоляция + процессы + AI + финансы; план `FINAL075-PLAN.md`. Не начинать без команды.
+2. **FINAL-07.6** — production SETUP **под lock**. Сначала отдельный read-only Production ACL preflight (не копировать TEST patch).
+3. Не пушить `master`. Не Promote.
 
 ---
 
