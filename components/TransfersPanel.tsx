@@ -112,6 +112,7 @@ export default function TransfersPanel({
   const [listPage, setListPage] = useState(0);
   const PAGE_SIZE = 20;
   const [events, setEvents] = useState<TransferEvent[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
   const [recvQty, setRecvQty] = useState<Record<string, string>>({});
   const [lostQty, setLostQty] = useState<Record<string, string>>({});
   const [cancelReason, setCancelReason] = useState('');
@@ -266,12 +267,14 @@ export default function TransfersPanel({
 
   const loadEvents = useCallback(async (transferId: string) => {
     const req = ++eventsReq.current;
+    setEventsLoading(true);
     const { data, error } = await supabase
       .from('stock_transfer_events')
       .select('id, action, actor_id, details, created_at')
       .eq('transfer_id', transferId)
       .order('created_at', { ascending: true });
     if (req !== eventsReq.current) return;
+    setEventsLoading(false);
     if (error) {
       setEvents([]);
       return;
@@ -282,9 +285,11 @@ export default function TransfersPanel({
   useEffect(() => {
     if (!openId) {
       setEvents([]);
+      setEventsLoading(false);
       recvSeededFor.current = null;
       return;
     }
+    setEvents([]);
     void loadEvents(openId);
   }, [openId, loadEvents]);
 
@@ -869,7 +874,9 @@ export default function TransfersPanel({
             </div>
           )}
           <h4 className="font-semibold text-gray-900 mb-1">История</h4>
-          {events.length === 0 ? (
+          {eventsLoading ? (
+            <p className="text-sm text-gray-600">Загрузка…</p>
+          ) : events.length === 0 ? (
             <p className="text-sm text-gray-600">Событий нет</p>
           ) : (
             <ul className="text-sm text-gray-800 space-y-1">
