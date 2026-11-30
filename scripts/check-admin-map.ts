@@ -33,6 +33,7 @@ const grouped = buildAdminMap({
   cities: [
     { id: 'c-office', name: 'Алматы-Офис', address: 'ул. Абая 1', is_active: true },
     { id: 'c-galia', name: 'Алматы-Ғалия', address: 'Ғалия 8', is_active: true },
+    { id: 'c-sklad', name: 'SKLAD', address: null, is_active: true },
     { id: 'c-astana', name: 'Нур-Султан', address: null, is_active: true },
     { id: 'c-atyrau', name: 'Атырау', address: 'Набережная', is_active: true },
     { id: 'c-hidden', name: 'Алматы', address: '   ', is_active: false },
@@ -47,13 +48,15 @@ const grouped = buildAdminMap({
 });
 
 const almaty = grouped.markers.find((m) => m.geoId === 'almaty');
-if (!almaty || almaty.sellers.length !== 3) fail('Almaty-Office and Almaty-Galiya must share one marker');
-if (geoMarkerLabel(almaty, 'ru') !== 'Алматы (3)') fail('cluster label shows count');
+if (!almaty || almaty.sellers.length !== 4) fail('Almaty-Office, Galiya and SKLAD must share one city marker');
+if (geoMarkerLabel(almaty, 'ru') !== 'Алматы (4)') fail('cluster label shows count');
 const office = almaty.sellers.find((s) => s.cityId === 'c-office');
 const galia = almaty.sellers.find((s) => s.cityId === 'c-galia');
+const sklad = almaty.sellers.find((s) => s.cityId === 'c-sklad');
 const hidden = almaty.sellers.find((s) => s.cityId === 'c-hidden');
-if (!office || office.stocks[0]?.qtyOnHand !== 12.5) fail('office keeps own stock');
-if (!galia || galia.stocks[0]?.qtyOnHand !== 3) fail('galiya keeps own stock');
+if (!sklad || sklad.name !== 'SKLAD — Алматы' || !sklad.approxLocation) fail('SKLAD maps to Almaty city centroid as its own pin');
+if (!office || office.approxLocation || office.stocks[0]?.qtyOnHand !== 12.5) fail('office keeps own stock');
+if (!galia || galia.approxLocation || galia.stocks[0]?.qtyOnHand !== 3) fail('galiya keeps own stock');
 if (office.stocks.some((s) => s.productId === 'p2') || galia.stocks.some((s) => s.productId === 'p1')) {
   fail('must not merge inventory across warehouses');
 }
@@ -64,7 +67,7 @@ if (findKzGeoCity('Алматинская') || findKzGeoCity('Новый-Алм�
   fail('must not match a similar but wrong place');
 }
 if (findKzGeoCity('Алматы Склад')?.id !== 'almaty') fail('space after city name is a warehouse delimiter');
-if (findKzGeoCity('SKLAD')?.id !== 'almaty') fail('SKLAD exception → Almaty');
+if (findKzGeoCity('SKLAD')) fail('SKLAD must not invent Almaty coordinates');
 if (findKzGeoCity('Өскемен-Арна')?.id !== 'oskemen') fail('compound kazakh city with hyphenated seller');
 if (findKzGeoCity('Усть-Каменогорск-Арна')?.id !== 'oskemen') fail('longest match for Ust-Kamenogorsk');
 if (findKzGeoCity('Астана-Ғафура')?.id !== 'astana') fail('Astana prefix');
@@ -108,9 +111,9 @@ const network = [
   'Семей',
 ];
 const classified = classifyWarehouseNames(network);
-if (classified.unknown.length) fail(`network unknown: ${classified.unknown.join(', ')}`);
+if (classified.unknown.join(',') !== 'SKLAD') fail(`network unknown: ${classified.unknown.join(', ')}`);
 if (classified.recognized.filter((r) => r.geoId === 'atyrau').length !== 3) fail('Atyrau cluster of 3');
-if (classified.recognized.filter((r) => r.geoId === 'almaty').length !== 3) fail('Almaty cluster includes SKLAD');
+if (classified.recognized.filter((r) => r.geoId === 'almaty').length !== 2) fail('Almaty cluster excludes SKLAD');
 if (normalizeMapAlias('Алматы - Офис') !== 'алматы-офис') fail('normalize hyphen spacing');
 
 const astana = grouped.markers.find((m) => m.geoId === 'astana');
@@ -123,14 +126,24 @@ if (!atyrau) fail('Atyrau marker');
 if (!(almaty.x > atyrau.x)) fail('Almaty is east of Atyrau');
 if (!(astana.y < almaty.y)) fail('Astana is north of Almaty');
 
-const idle = { expandedGeoId: null, selectedCityId: null, selectedTransferGroupId: 'route:atyrau->almaty' };
+const idle = {
+  expandedGeoId: null,
+  selectedCityId: null,
+  selectedTransferGroupId: 'route:atyrau->almaty',
+  selectedTransferId: 't1',
+};
 const single = reduceMapClick(idle, { type: 'geo', geoId: 'astana' }, astana);
-if (single.expandedGeoId !== null || single.selectedCityId !== 'c-astana' || single.selectedTransferGroupId !== null) {
+if (
+  single.expandedGeoId !== null ||
+  single.selectedCityId !== 'c-astana' ||
+  single.selectedTransferGroupId !== null ||
+  single.selectedTransferId !== null
+) {
   fail('single seller opens panel directly and clears transfer');
 }
 
 const open = reduceMapClick(
-  { expandedGeoId: null, selectedCityId: null, selectedTransferGroupId: null },
+  { expandedGeoId: null, selectedCityId: null, selectedTransferGroupId: null, selectedTransferId: null },
   { type: 'geo', geoId: 'almaty' },
   almaty
 );
@@ -142,7 +155,12 @@ if (closeSame.expandedGeoId !== null || closeSame.selectedCityId !== null) fail(
 const switchCity = reduceMapClick(open, { type: 'geo', geoId: 'atyrau' }, atyrau);
 if (switchCity.selectedCityId !== 'c-atyrau' || switchCity.expandedGeoId !== null) fail('other city closes previous spiderfy');
 const bg = reduceMapClick({ ...pick, selectedTransferGroupId: 'local:almaty' }, { type: 'background' });
-if (bg.expandedGeoId !== null || bg.selectedCityId !== null || bg.selectedTransferGroupId !== null) {
+if (
+  bg.expandedGeoId !== null ||
+  bg.selectedCityId !== null ||
+  bg.selectedTransferGroupId !== null ||
+  bg.selectedTransferId !== null
+) {
   fail('background clears warehouse and transfer selection');
 }
 
@@ -186,6 +204,13 @@ if (page.includes('console.log')) fail('no console');
 if (!page.includes('runExclusive')) fail('coalesce fetches');
 if (!page.includes('let cancelled = false')) fail('cancel load');
 if (!page.includes('lg:hidden') || !page.includes('hidden') || !page.includes('lg:flex')) fail('mobile bottom panel');
+if (!map.includes('map.filterActive') || !map.includes('map.filterCompleted') || !map.includes('map.filterWarehouses')) {
+  fail('city and transfer filters');
+}
+if (!page.includes('/admin/locations') || !page.includes('map.locationUnset')) fail('locations link and unset geography');
+if (!page.includes('fetchClosedMapTransfers') || !page.includes('buildAdminMapClosedTransfers')) {
+  fail('completed transfers load separately from active overlay');
+}
 if (!map.includes('spiderfyOffsetsForOrigin') || !map.includes('touch-none')) fail('spiderfy + touch zoom');
 if (!map.includes("addEventListener('wheel'")) fail('non-passive wheel');
 if (!page.includes('overscroll-contain') || !page.includes('safe-area-inset-bottom')) fail('mobile panel scroll/safe area');
@@ -208,12 +233,13 @@ if (!map.includes('map.layerAnimation') || !i18n.includes('не GPS-трекин
 if (page.includes('ETA') || page.includes('gps') || map.includes('percentAlong')) fail('must not invent GPS progress');
 if (!map.includes('data-map-hit="route"') || !map.includes('data-map-hit="local-transfer"')) fail('transfer hit targets');
 if (!map.includes('map.layerWarehouses') || !map.includes('map.layerTransfers')) fail('layer toggles');
+if (!map.includes('strokeDasharray') || !map.includes('map.schematicRoute')) fail('schematic dashed routes');
 const localBlock = map.slice(map.indexOf('data-map-hit="local-transfer"'));
 if (localBlock.includes('TransferTruckIcon') || localBlock.includes('animateMotion')) fail('no trucks on intra-city markers');
 if (!page.includes('formatForecastQty(item.remaining') || page.includes('group.remaining')) {
   fail('panel must show per-item qty, not mixed-unit group remaining');
 }
-if (!page.includes('mapTransfersForDisplay') || !page.includes('map.statusPartial')) {
+if (!page.includes('mapTransfersForDisplay') || !page.includes('mapTransferStatusKey')) {
   fail('unreliable overlay hidden; statuses translated');
 }
 if (!nav.includes("/admin/map")) fail('nav');
