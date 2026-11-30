@@ -63,6 +63,7 @@ export type FinanceWarningCode =
   | 'zero_revenue'
   | 'seller_payout_unclassified'
   | 'seller_adjustments_unclassified'
+  | 'seller_opening_balance_excluded'
   | 'seller_goods_ledger_mismatch'
   | 'seller_goods_cogs_incomplete'
   | 'seller_pnl_unavailable'
@@ -198,6 +199,8 @@ export type SellerFinancePnl = {
   liabilityBalanceEnd: number;
   adjustmentsSigned: number;
   adjustmentsCount: number;
+  openingSetupSigned: number;
+  openingSetupCount: number;
   sellerCompensationNet: number;
   payoutLegacyOpex: number;
   payoutDuplicate: number;
@@ -249,6 +252,8 @@ export type AdminFinanceReport = {
   sellerPayoutUnclassified: number;
   sellerAdjustmentsSigned: number;
   sellerAdjustmentsCount: number;
+  sellerOpeningSetupSigned: number;
+  sellerOpeningSetupCount: number;
   goodsAdvanceCredit: number;
   goodsIssueSettlementCredit: number;
   goodsIssueCount: number;
@@ -487,6 +492,8 @@ export function emptySellerFinancePnl(): SellerFinancePnl {
     liabilityBalanceEnd: 0,
     adjustmentsSigned: 0,
     adjustmentsCount: 0,
+    openingSetupSigned: 0,
+    openingSetupCount: 0,
     sellerCompensationNet: 0,
     payoutLegacyOpex: 0,
     payoutDuplicate: 0,
@@ -561,6 +568,8 @@ export function parseSellerFinancePnl(payload: unknown): SellerFinancePnl {
     liabilityBalanceEnd: jsonNum(liability.balance_end),
     adjustmentsSigned: jsonNum(adjustments.signed),
     adjustmentsCount: jsonInt(adjustments.count),
+    openingSetupSigned: jsonNum(adjustments.opening_setup_signed),
+    openingSetupCount: jsonInt(adjustments.opening_setup_count),
     sellerCompensationNet: compensation,
     payoutLegacyOpex: jsonNum(manual.legacy_opex_amount),
     payoutDuplicate: jsonNum(manual.settlement_duplicate_amount),
@@ -996,6 +1005,7 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     warnings.push('seller_payout_unclassified');
   }
   if (sellerPnl.adjustmentsCount > 0) warnings.push('seller_adjustments_unclassified');
+  if (sellerPnl.openingSetupCount > 0) warnings.push('seller_opening_balance_excluded');
   if (!sellerPnl.goodsLedgerConsistent) warnings.push('seller_goods_ledger_mismatch');
   if (pnlDisconnected) warnings.push('seller_pnl_unavailable');
   if (sellerPnl.missingRateCount > 0) warnings.push('seller_missing_rate');
@@ -1137,6 +1147,8 @@ export function buildAdminFinance(input: BuildAdminFinanceInput): AdminFinanceRe
     sellerPayoutUnclassified: sellerPnl.payoutUnclassified,
     sellerAdjustmentsSigned: sellerPnl.adjustmentsSigned,
     sellerAdjustmentsCount: sellerPnl.adjustmentsCount,
+    sellerOpeningSetupSigned: sellerPnl.openingSetupSigned,
+    sellerOpeningSetupCount: sellerPnl.openingSetupCount,
     goodsAdvanceCredit: sellerPnl.goodsAdvanceCredit,
     goodsIssueSettlementCredit: sellerPnl.goodsSettlementCredit,
     goodsIssueCount: sellerPnl.goodsIssueCount,

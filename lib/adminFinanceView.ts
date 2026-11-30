@@ -261,6 +261,7 @@ export function financeWarningKey(code: AdminFinanceReport['warnings'][number]):
     zero_revenue: 'finance.empty',
     seller_payout_unclassified: 'finance.warnPayoutUnclassified',
     seller_adjustments_unclassified: 'finance.warnAdjustments',
+    seller_opening_balance_excluded: 'finance.warnOpeningSetup',
     seller_goods_ledger_mismatch: 'finance.warnGoodsMismatch',
     seller_goods_cogs_incomplete: 'finance.warnGoodsCogs',
     seller_pnl_unavailable: 'finance.pnlDisconnected',

@@ -744,7 +744,7 @@ export default function AdminFinancePage() {
                     receivables: cashIn?.receivables || 0,
                     commission: report.commissionAccrual,
                     cogs: report.salesCogs,
-                    profit: report.computedNetProfit,
+                    profit: report.estimatedNetProfit,
                     inventoryValue: report.purchaseInventoryValue,
                     sellerLiability: report.sellerLiability,
                   });
@@ -1128,6 +1128,11 @@ export default function AdminFinancePage() {
                     value={`${formatMoney(report.sellerPayoutUnclassified)} ₸`}
                   />
                 </div>
+                {report.sellerOpeningSetupCount > 0 ? (
+                  <p className="mt-3 text-sm text-slate-700">
+                    {t('finance.warnOpeningSetupAmount')}: {formatMoney(report.sellerOpeningSetupSigned)} ₸
+                  </p>
+                ) : null}
                 {report.sellerAdjustmentsCount > 0 ? (
                   <p className="mt-3 text-sm text-amber-900">
                     {t('finance.warnAdjustmentsAmount')}: {formatMoney(report.sellerAdjustmentsSigned)} ₸

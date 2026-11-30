@@ -1,6 +1,6 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-База `b63a52f` + unpushed TransfersPanel event reload. TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
+База Preview `7e3b487` (поверх `2871e16`). TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
 
 ## Сводка
 
@@ -12,7 +12,7 @@
 | Cutover staff | **PASS** один раз: `set_accounting_cutover(p_cutover_at := 2026-11-30T00:00:00+05:00)` → 200. Сейчас `cutover_at=2026-11-29T19:00:00+00:00`, `operational_allowed=true`, `locked=true`, `can_edit=false`. Повтор → 400 `Accounting cutover is locked` (обход не делался) |
 | B3 orders | Cash/Kaspi/долг/предзаказ/manager PASS. Admin cancel N000005 + reverse PASS |
 | B4 AI | RU **PASS** N000009. KZ primary FAILs сохранены. Retest `b63a52f` **PASS** N000010 Tea×1 800 TEST Seller / T075-A |
-| B5 transfers | T000001 receive PASS (история после reload). T000002 A→C Soap×2, recv 1 + shortage 1 **PASS**. UI history stale after mutate = **FAIL** (fix в дереве) |
+| B5 transfers | T000001 receive PASS. T000002 A→C Soap×2, recv 1 + shortage 1 **PASS**. Stale-history first-paint: **FAIL** на `2871e16`; **PASS** на `7e3b487` («Загрузка…», чужих событий нет) |
 
 ## B1-09 первичный FAIL (сохранён)
 
@@ -213,15 +213,165 @@ Post-REVOKE: manager inner **403**; admin inner **403**; wraps живы. Staff `
 
 ## Checkpoint возобновления
 
-- Pushed: `b63a52f`. Next commit: TransfersPanel `loadEvents` after mutate + stale-response guard.
-- N000009 Oil, N000010 Tea. T000001 received, T000002 closed with shortage (Soap 1 lost). Σ expected **520** (522 − Tea − shortage Soap).
-- Далее: Preview event-reload; purchase lot + WAC; expenses; payouts; Excel; mobile; concurrency; ACL; TS/build.
+- Pushed: `e3a66e9` → **`2871e16`** (useEffect clear) → **`7e3b487`** (sync clear events before paint). Alias READY `dpl_3A9WmR2tucdoTZezag4LYPbJ3TG9`.
+- Seed `finance_expense_categories`: скрипт ждёт TEST DB password (одна сессия: seed×2 + verify + WAC preflight read-only + GRANT close). **Не** введён в этом круге.
+- `wac_activation.sql` **не** запускался (`opening_applied_at` NULL).
 - **Не** CLOSED PASS. **Не** 07.6. **Не** Production.
 
-## Следующие шаги (07.5, не 07.6)
+## B5 history retest на READY `e3a66e9`
 
-1. Push parser fix → Preview READY → повтор исходного AI текста → Confirm только если sale card верная.
-2. WAC / закупки / тарифы / расходы / Excel / mobile / concurrency.
-3. Не объявлять FINAL-07.5 CLOSED PASS до полного плана.
+| ID | Факт | Статус |
+|---|---|---|
+| T000001 first open | карточка Получено; ~2s пусто «Событий нет», затем `16:31:15 · Получение · TEST Admin`. `created` opening нет | **PASS** fetch без reload; UX flash сохранён |
+| T000002 switch | сразу событие T000001 (stale); после fetch: Отправка + Получение + Недостача `T075-B5-shortage-test` | **PASS** данные; **FAIL** stale до ответа |
+| Fix `2871e16` | clear events в useEffect | **FAIL** first paint: T000002 события на карточке T000001 / наоборот |
+| Fix `7e3b487` | `resetEventsView` в `openTransferCard` до setState | READY alias. T000001 first paint **«Загрузка…»** (не T000002). Switch T000002 first paint **«Загрузка…»** (не Ginger Получение). After fetch T000002: Отправка+Получение+Недостача | **PASS** |
 
-Production не трогать. FINAL-07.6 не начинать.
+## Точная сверка остатков (UI Весь КЗ + города)
+
+Opening on_hand **527** + receive T000001 Ginger **+10** (было in_transit) − продажи net **−6** − Soap fulfill **−1** − Soap shortage **−1** = **530**.
+
+| SKU | A | B | C | Σ on_hand | reserved | доступно |
+|---|---|---|---|---|---|---|
+| Ginger | 99 | 40 | 10 | **149** | 0 | 149 |
+| Honey | 49 | 20 | 8 | **77** | 2 | 75 |
+| Tea | 79 | 10 | 12 | **101** | 5 | 96 |
+| Oil | 19 | 25 | 6 | **50** | 0 | 50 |
+| Soap | 37 | 50 | 19 | **106** | 0 | 106 |
+| Herb | 14 | 8 | 25 | **47** | 0 | 47 |
+| **Σ** | **297** | **153** | **80** | **530** | **7** | **523** |
+
+New-order A available совпадает: Ginger 99, Herb 14, Honey 49, Oil 19, Soap 37, Tea 74 r5. Retail Итого КЗ **756 200 ₸** = Σ qty×retail.
+
+## WAC (штатный путь, без SQL UPDATE status)
+
+### Причина `ledger_differs` ×6 (все SKU)
+
+Gate в `admin_wac_opening_preview`: ledger существует, **нет** WAC opening event (`operation_id = 521eb300-0000-4000-8000-00000000b3b3`), и `product_cost_ledger.inventory_value IS DISTINCT FROM qty_wac × unit_cost`.
+
+SETUP `admin_activate_operations` записал ledger + `product_cost_events` note `opening_balance` на **opening qty 527**, не WAC op id.
+
+Текущий `qty_wac` / on_hand **530** (opening 527 + T000001 Ginger +10 − продажи net −6 − Soap fulfill −1 − Soap shortage −1). Транзит после receive = 0. Reserved Tea 5 + Honey 2 не меняют on_hand, но входят в предупреждения preview.
+
+Поэтому value_at_qty (530×catalog) ≠ SETUP ledger (527×catalog) **для каждого из 6 SKU**. WAC opening event = false. `opening_applied_at` **NULL**.
+
+Не подгоняли ledger, не удаляли операции, не SQL-ставили `opening_applied_at`.
+
+### `wac_activation.sql` security review (TEST, не запускался)
+
+- Отказ `current_database() IN ('postgres')` — maintenance, не Production ref.
+- Нет жёстких Production UUID / URL.
+- Нет DELETE operational data. Единственный UPDATE: `wac_system_state.status='active'` при `preparing` **и** `opening_applied_at IS NOT NULL`.
+- DISABLE TRIGGER USER только на время UPDATE; затем recreate `wac_system_state_protect` (запрет deactivate без recon).
+- После COMMIT необратим без restore. Сейчас скрипт **RAISE** `Opening must be applied before activation`. **Не форсировали.**
+
+### Продажи при WAC `preparing`
+
+**Предусмотрено** (`cutover_wac_521ec1.md`): snapshot из каталога `cost_price`. Дефект TEST — операционные продажи **до** WAC opening apply, из‑за чего ledger SETUP расходится с текущим qty.
+
+### Последовательность Production (SETUP → WAC → ops)
+
+1. Freeze склада (продажи, выдача, перемещения, restock, партии).
+2. SETUP qty / cutover **без** последующих складских движений; ledger либо пустой, либо совпадает с freeze qty×cost. Не смешивать SETUP `opening_balance` ledger с ожиданием пустого WAC opening.
+3. `admin_wac_opening_preview` `can_apply=true` → `admin_wac_opening_apply` (статус остаётся `preparing`, `opening_applied_at` set).
+4. DBA `wac_activation.sql`.
+5. Resume: продажи, приёмка партий, выдачи.
+
+TEST: шаги 3–4 сейчас невозможны без обхода. Правильное решение: **не активировать** на этой синтетике; партии skip; WAC rehearsal — изолированная копия / новый TEST cutover **до** продаж. UI закупок: «Приёмка недоступна: WAC в режиме подготовки»; кнопка Принять disabled.
+
+Live staff: `preparing`, `opening_applied=false`, `activation_blocked=true`, apply 400.
+
+## Финансы (сегодня)
+
+Выручка **24 550** = N000001 15000 + N000004 1500 + N000006 2500 + N000007 450 + N000008 1100 + N000009 3200 + N000010 800 (N000005 canceled исключён). 7 заказов, средний чек **3 507**.
+
+COGS **12 650** = 10×800 + 800 + 1200 + 150 + 400 + 1800 + 300. GP **11 900**. Комиссии accrued **1020** / reverse **180** / net **840** (до backfill). После комиссий **11 060**. Seller liability **2 340** = opening adj 1500 + 840. Stats до backfill: «Заработано 840 / к выплате 2340» + warning missing_rate/без журнала.
+
+Тарифы UI: TEST Seller/B/C = план A. Сбои хука **1**: N000001 Ginger `unaccrued`. Staff «Досчитать одну позицию» → toast «Позиция досчитана. Повтор той же строки не создаст вторую запись.» Сбои хука **0**. Stats после backfill в этом круге не переснимались.
+
+Cash in **33 550**. Net profit **недостаточно данных**: unclassified opening adjustment **1500** + expenses not complete.
+
+Expense create logistics 500 T075-A `T075-opex-logistics-500` → после seed **PASS**: журнал `2026-11-30 Логистика T075-A 500 ₸`; P&L opex **500 ₸**; категории «Логистика 500 ₸». `auth_sel_cat=false`. Чистая прибыль всё ещё **недостаточно данных** (unclassified opening adj **1500**). Формула без adj: GP 11900 − commission net 2640 − opex 500 = **8760** (до продажи N000011).
+
+## Прочее
+
+- SQL batch (владелец): `preflight=postgres|absent|true|21`; seed INSERT 0/0 count=11; `EXPENSE_CATEGORIES_VERIFY_PASS` n=11 `auth_sel_cat=false`; WAC `preparing` `opening_applied=false` `activation_gate BLOCK`; `GRANT_CLOSE_SQL_VERIFY_PASS` (`public_execute=0`, internals 38, anon_table_privs=0). `WAC_ACTIVATION_NOT_RUN`.
+- Stats Excel: download `stats_2026-11-30_2026-11-30.xlsx` (blob Preview). Листы XLSX в файле не разбирались.
+- Customers: 3 с телефоном / 6 без; топ `T075-Client-D1 +77000000001` 15000; реальных ФИО нет.
+- Mobile 390×844 `/admin/new-order`: `scrollWidth=390`, overflowX false. Seller 390 не повторялся.
+- `tsc --noEmit` **PASS**. Local `ACL_DEFAULT_PRIV_XACT_PASS` на `seller_app_final075_schema`: новая функция с NULL ACL → PUBLIC EXECUTE (acldefault); после `REVOKE ALL FROM PUBLIC/anon/authenticated` leak=0; **ROLLBACK**. Hosted GRANT close уже 0 PUBLIC EXECUTE на существующих функциях.
+- Dual Confirm UI: double-click «Подтвердить» → **один** заказ **N000011** (client join). Параллельный REST: см. ниже **N000012**.
+- Isolation seller JWT (прошлый круг): чужой `seller_id` → `[]`. Повтор с JWT продавца в этом круге **не** сделан (сессия admin; `/seller/new-order` редирект на `/admin`).
+- WAC hosted: **не** активирован. Local `seller_app_final075_wac_iso` — **WAC_ISO_LOCAL_PASS** (не hosted).
+
+## Local WAC iso (штатный путь, без DELETE ledger)
+
+Миграция `20261130180000_final075_setup_wac_pnl_commission.sql`: SETUP пишет только qty; WAC opening владеет ledger. Совпадающий leftover SETUP opening event переносится на op `521eb300-…` без второго value_delta. Расхождение ledger vs qty×cost по-прежнему RAISE.
+
+Чистая `seller_app_final075_wac_iso` (TEMPLATE schema, без wipe ops/e2e/hosted):
+
+| Шаг | Факт |
+|---|---|
+| SETUP stock 10, ledger **пустой** | PASS |
+| In-transit 2 already_off | PASS `wac_qty_in_transit=2` |
+| Preview `can_apply` сразу после SETUP | PASS |
+| WAC opening apply без DELETE | PASS `applied=1`, 1 opening event |
+| Activation + lot + WAC unit 100→86.36 | PASS |
+| Sale COGS=WAC, idempotent confirm, cancel qty 10 | PASS |
+| Seller opening 1500: `opening_setup_count=1`, unclassified `count=0` | PASS |
+| Tariff 40: snapshot 40, 1 accrual, 1 reversal on cancel | PASS |
+| Вердикт | **WAC_ISO_LOCAL_PASS** (штатный). **Не** hosted WAC PASS |
+
+## P&L opening_balance (код)
+
+`seller_ledger_is_setup_opening_comment`: comment `opening_balance`. Эти строки больше не входят в `adjustments.count`. Настоящие adjustment по-прежнему `profitReviewRequired`. Регрессия `check-admin-finance` (`withOpeningSetup`). Hosted TEST UI ещё старый, пока не применён SQL.
+
+## Parallel REST Confirm (hosted TEST)
+
+Два одновременных `POST /rest/v1/rpc/confirm_order` с `{"payload":{…}}`, один `idempotency_key` `07500000-…f075`, Ginger×1 1500 TEST Seller / T075-A.
+
+| Проверка | Факт |
+|---|---|
+| HTTP | оба **200**, один uuid `912825c9-…` |
+| Заказ | **N000012** ×1, comment `FINAL075-PAR-REST` |
+| Склад Ginger A | 98 → **97** |
+| `order_payments` | **1** receipt 1500 |
+| `order_items` | **1** строка |
+| Комиссия snapshot | `historical_commission_snapshot` null (как N000011 до backfill); UI «начисления неполные» |
+
+Двойного заказа / списания / оплаты нет. UI join N000011 ≠ этот REST-тест.
+
+## Default privileges PUBLIC EXECUTE
+
+Наблюдение (PG): `acldefault('f')` даёт PUBLIC EXECUTE при `proacl IS NULL`. `ALTER DEFAULT PRIVILEGES … REVOKE … FROM PUBLIC` **не** убирает этот implicit grant (merge). GRANT только владельцу тоже оставляет PUBLIC в итоговом ACL.
+
+Безопасное решение **без** system ACL supabase_admin/storage/graphql:
+
+1. Как сейчас в миграциях: сразу после `CREATE FUNCTION` — `REVOKE ALL ON FUNCTION … FROM PUBLIC` (GRANT_CLOSE).
+2. На **iso only** проверен event trigger `final075_revoke_fn_public` → CREATE FUNCTION в `public` получает `public_x=0` до ручного REVOKE. Hosted **не** ставили (нужно согласование).
+3. Повтор `run_final075_acl_default_priv_xact.sql` на iso: **ACL_DEFAULT_PRIV_XACT_PASS** + ROLLBACK.
+
+Роль `app_fn_owner_acl` создана только на iso.
+
+## Excel / mobile / build / recon
+
+- Excel `stats_2026-11-30_2026-11-30.xlsx` после экспорта UI: листы **Общие показатели / Продажи продавцов / Продажи товаров / Динамика по дням**. Выручка **27550**, заказов **9**, Ginger 13 pcs / 19500. Совпадает со stats UI (N000001–004,006–012; N000005 canceled вне).
+- Mobile 390: `/admin/new-order` `scrollWidth=390` overflowX false. `/seller/new-order` под admin → редирект `/admin`. **Seller 390 с JWT продавца — остаток hosted.**
+- `node node_modules/next/dist/bin/next build` **exit 0** (~94s). Environments `.env.local` (LAN isolate не включался).
+- Hosted DB не сбрасывали. Iso не смешивать с `vgfsbmmcsphmuweklvby`.
+
+## Комиссии
+
+Первопричина пустого `historical_commission_snapshot` на live-заказах: триггер глотал любые ошибки (`WARNING skipped`), snapshot писался только на historical import. Исправление: snapshot из accrual amount; unique_violation игнорируется, прочие ошибки всплывают; ставка на `sold_at`. Iso: snapshot 40, один accrual, один reversal. Hosted N000011/N000012 не исправятся, пока SQL не на TEST.
+
+## ACL
+
+Глобальный `pg_default_acl` для postgres на iso **пустой**. Schema-level REVOKE FROM PUBLIC **не** снимает acldefault PUBLIC. Глобальный ALTER FOR ROLE postgres без IN SCHEMA затронет все схемы — **не применяли**. Минимум: `REVOKE ALL FROM PUBLIC` в каждой миграции (`check-final075-migration-fn-revoke`). Event trigger только iso, **не** hosted.
+
+## Hosted TEST — нужно разрешение / вход
+
+1. Применить на TEST (без wipe) `supabase/run_final075_setup_wac_pnl_commission.sql`. WAC activation на текущей синтетике с drift qty **по-прежнему BLOCK**; для hosted WAC acceptance нужен отдельный проект / новый cutover — **запрашиваю разрешение**.
+2. Вход TEST Seller для IDOR + mobile 390 (`/seller/new-order`, `/seller/orders`). Сейчас сессия admin.
+3. CLOSED PASS **не** объявлять.
+
+Production / master / lock / Protection / домен / FINAL-07.6 не трогались.

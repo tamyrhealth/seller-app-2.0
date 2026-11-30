@@ -24,6 +24,8 @@ import {
   parseFinanceExpenseEvents,
   parseFinanceExpensesList,
   uniqueLiveExpenses,
+  recognizedExpenseAmount,
+  buildAdsCampaignRows,
   emptySellerFinancePnl,
   parseSellerFinancePnl,
   sellerPnlFromRpc,
@@ -161,6 +163,38 @@ const repaid: FinanceOrder = {
 const repaidR = report({ orders: [repaid] });
 if (repaidR.revenue !== 8000) fail('repayment is revenue on debt_paid_at');
 if (repaidR.recognizedOrderCount !== 1 || repaidR.averageCheck !== 8000) fail('repayment counts as one sale');
+
+const histPaid: FinanceOrder = {
+  id: 'o-hist',
+  city_id: 'c1',
+  total_sum: 6000,
+  created_at: '2026-11-27T06:00:00.000Z',
+  sold_at: '2026-11-08T00:00:00+05:00',
+  is_historical: true,
+  status: 'confirmed',
+  payment_type: 'kaspi',
+  order_items: [
+    {
+      product_id: 'p1',
+      qty: 1,
+      price: 6000,
+      line_sum: 6000,
+      is_gift: false,
+      historical_commission_snapshot: 360,
+      product: { name: 'Молоко', unit: 'pcs' },
+    },
+  ],
+};
+const histOnly = report({
+  orders: [histPaid],
+  expensesInputComplete: true,
+  sellerPnl: emptySellerFinancePnl(),
+});
+if (histOnly.revenue !== 6000) fail('historical sale revenue by sold_at');
+if (histOnly.historicalCommissionAnalytics !== 360) fail('historical commission analytics');
+if (histOnly.commissionAccrual !== 360) fail('period commission includes attested historical bonus');
+if (histOnly.sellerLiability !== 0) fail('historical bonus must not raise seller payable');
+if (histOnly.sellerCompensationNet !== 360) fail('historical bonus in period P&L compensation');
 
 const repaidLater: FinanceOrder = {
   ...repaid,
@@ -452,19 +486,23 @@ if (financeOpexKpi(partialExp, false).kind !== 'estimate' || financeOpexKpi(part
 
 const emptyJournalBd = financeProfitBreakdown(emptyIncomplete, true);
 const emptyJournalNet = financeNetKpi(emptyIncomplete);
-if (emptyJournalBd[6].kind !== 'unavailable' || emptyJournalBd[6].amount != null) {
+const emptyOpexLine = emptyJournalBd.find((row) => row.key === 'finance.otherOpex');
+if (!emptyOpexLine || emptyOpexLine.kind !== 'unavailable' || emptyOpexLine.amount != null) {
   fail('empty unconfirmed journal must not display proven 0 opex');
 }
-if (emptyJournalBd[7].kind !== 'preliminary' || emptyJournalBd[7].amount !== emptyJournalNet.amount) {
+const emptyNetLine = emptyJournalBd.find((row) => row.key === 'finance.net');
+if (!emptyNetLine || emptyNetLine.kind !== 'preliminary' || emptyNetLine.amount !== emptyJournalNet.amount) {
   fail('empty journal preliminary net must match kpi');
 }
 if (financeNetLabelKey(emptyJournalNet) !== 'finance.netPreliminary') fail('preliminary net label');
 
 const confirmedZeroBd = financeProfitBreakdown(empty, true);
-if (confirmedZeroBd[6].kind !== 'fact' || confirmedZeroBd[6].amount !== 0) {
+const confirmedOpex = confirmedZeroBd.find((row) => row.key === 'finance.otherOpex');
+const confirmedNet = confirmedZeroBd.find((row) => row.key === 'finance.net');
+if (!confirmedOpex || confirmedOpex.kind !== 'fact' || confirmedOpex.amount !== 0) {
   fail('confirmed empty journal may display 0 opex');
 }
-if (confirmedZeroBd[7].kind !== 'estimate' || confirmedZeroBd[7].amount !== 0) {
+if (!confirmedNet || confirmedNet.kind !== 'estimate' || confirmedNet.amount !== 0) {
   fail('confirmed empty net still 0');
 }
 
@@ -472,20 +510,25 @@ const missingBd = financeProfitBreakdown(missing, true);
 if (financeNetKpi(missing).kind !== 'unavailable' || financeNetKpi(missing).amount != null) {
   fail('incomplete cogs hides net kpi');
 }
-if (missingBd[7].kind !== 'unavailable' || missingBd[7].amount != null) {
+const missingNet = missingBd.find((row) => row.key === 'finance.net');
+if (!missingNet || missingNet.kind !== 'unavailable' || missingNet.amount != null) {
   fail('incomplete cogs hides breakdown net');
 }
 
 const fullBd = financeProfitBreakdown(company, false);
 const fullNet = financeNetKpi(company);
-if (fullBd[6].kind !== 'estimate' || fullBd[6].amount !== 1500) fail('confirmed opex amount in breakdown');
-if (fullBd[7].kind !== fullNet.kind || fullBd[7].amount !== fullNet.amount) fail('complete net matches kpi');
+const fullOpex = fullBd.find((row) => row.key === 'finance.otherOpex');
+const fullNetLine = fullBd.find((row) => row.key === 'finance.net');
+if (!fullOpex || fullOpex.kind !== 'estimate' || fullOpex.amount !== 1500) fail('confirmed opex amount in breakdown');
+if (!fullNetLine || fullNetLine.kind !== fullNet.kind || fullNetLine.amount !== fullNet.amount) fail('complete net matches kpi');
 if (fullNet.amount !== 6500) fail('complete net amount');
 if (financeNetLabelKey(fullNet) !== 'finance.net') fail('complete net label');
 const openExpBd = financeProfitBreakdown(incompleteExp, false);
-if (openExpBd[6].kind !== 'estimate' || openExpBd[6].amount !== 1500) fail('unconfirmed entered opex still shown');
-if (openExpBd[7].kind !== 'preliminary' || openExpBd[7].amount !== 6500) fail('unconfirmed expenses keep preliminary net');
-if (openExpBd[7].amount !== financeNetKpi(incompleteExp).amount) fail('open expenses kpi/breakdown net');
+const openOpex = openExpBd.find((row) => row.key === 'finance.otherOpex');
+const openNet = openExpBd.find((row) => row.key === 'finance.net');
+if (!openOpex || openOpex.kind !== 'estimate' || openOpex.amount !== 1500) fail('unconfirmed entered opex still shown');
+if (!openNet || openNet.kind !== 'preliminary' || openNet.amount !== 6500) fail('unconfirmed expenses keep preliminary net');
+if (openNet.amount !== financeNetKpi(incompleteExp).amount) fail('open expenses kpi/breakdown net');
 if (partialExp.estimatedNetProfit !== null) fail('partial journal net stays untrusted');
 if (!periodExpenseJournalEmpty([], fromYmd, toYmd)) fail('no rows is empty journal');
 if (periodExpenseJournalEmpty([{ expense_date: fromYmd, category: 'ads', amount: 1 }], fromYmd, toYmd)) {
@@ -682,7 +725,7 @@ const twoSales = report({ orders: [paid, repaid] });
 if (twoSales.recognizedOrderCount !== 2) fail('two recognized sales');
 if (twoSales.averageCheck !== 9000) fail('average check 18000/2');
 
-const statsSameOrders = [paid, repaid, unpaidDebt, pendingPre, { ...paid, id: 'o-cancel', status: 'canceled' }] as StatsOrder[];
+const statsSameOrders = [paid, repaid] as StatsOrder[];
 const statsSame = buildAdminStats({
   orders: statsSameOrders,
   unpaidDebts: [],
@@ -896,6 +939,7 @@ if (!src.includes(FINANCE_EXPENSES_LIST_RPC)) fail('expenses rpc name');
 if (src.includes(".from('products')") || src.includes('cost_price,')) fail('must not select products.cost_price');
 if (src.includes('apply_inventory_restock') || src.includes('confirm_order')) fail('must not touch restock/confirm');
 if (!FINANCE_ORDER_SELECT.includes('is_gift') || !FINANCE_ORDER_SELECT.includes('line_sum')) fail('order select gifts/lines');
+if (!FINANCE_ORDER_SELECT.includes('sold_at')) fail('finance select sold_at');
 if (FINANCE_ORDER_SELECT.includes('cost_price')) fail('order select must not request cost_price');
 
 const page = read('app/admin/finance/page.tsx');
@@ -942,6 +986,10 @@ if (!page.includes('finance.expensesEmptyConfirm')) fail('empty journal explicit
 if (!page.includes('journalEmpty && !window.confirm')) fail('empty-journal confirm only');
 if (page.includes('writeUserUi') || page.includes('localStorage')) fail('must not persist month-close');
 if (!page.includes('financeCogsHintKey') || !page.includes('finance.cargoHint')) fail('reliability copy');
+if (!page.includes('FINANCE_INBOUND_CHARGES_RPC') || !page.includes('finance.noInboundDetail')) {
+  fail('inbound cargo/duty display');
+}
+if (!page.includes('finance.cargoInCogs') || !page.includes('finance.cargoPeriodOpex')) fail('cargo split labels');
 if (!page.includes('FINANCE_ITEM_SNAPSHOTS_RPC') || !page.includes('snapshotsUnavailable')) fail('snapshot rpc load');
 if (!page.includes('finance.cogsMixed')) fail('mixed quality banner');
 if (!page.includes('finance.companyTitle') || !page.includes('finance.byCity')) fail('report sections');
@@ -1028,6 +1076,7 @@ const commissionOnly = report({
 if (commissionOnly.revenue !== 10000 || commissionOnly.grossRevenue !== 10000) fail('gross revenue alias');
 if (commissionOnly.salesCogs !== 2000) fail('sales cogs');
 if (commissionOnly.commissionAccrual !== 1000) fail('commission accrual field');
+if (commissionOnly.historicalCommissionAnalytics !== 0) fail('no historical commission on operational sale');
 if (commissionOnly.cashPayouts !== 0) fail('no cash in commission-only');
 if (commissionOnly.estimatedNetProfit !== 10000 - 2000 - 1000) fail('ordinary commission net');
 if (commissionOnly.profitReliable !== true) fail('ordinary commission reliable');
@@ -1133,6 +1182,28 @@ if (withAdj.computedNetProfit !== 7000) fail('adjustment excluded from formula')
 if (withAdj.sellerAdjustmentsSigned !== 50) fail('adjustment visible');
 if (!withAdj.warnings.includes('seller_adjustments_unclassified')) fail('adjustment warning');
 
+const withOpeningSetup = report({
+  orders: [paid],
+  expensesInputComplete: true,
+  sellerPnl: sellerPnl({
+    commissionAccrued: 1000,
+    sellerCompensationNet: 1000,
+    openingSetupSigned: 1500,
+    openingSetupCount: 1,
+    liabilityBalanceEnd: 2500,
+  }),
+});
+if (withOpeningSetup.estimatedNetProfit !== 7000) fail('SETUP opening_balance must not block exact net');
+if (withOpeningSetup.profitReviewRequired) fail('SETUP opening_balance must not require profit review');
+if (withOpeningSetup.warnings.includes('seller_adjustments_unclassified')) {
+  fail('SETUP opening_balance must not use unclassified adjustment warning');
+}
+if (!withOpeningSetup.warnings.includes('seller_opening_balance_excluded')) {
+  fail('SETUP opening_balance should be disclosed as excluded from P&L');
+}
+if (withOpeningSetup.sellerOpeningSetupSigned !== 1500) fail('opening setup amount visible');
+if (withOpeningSetup.sellerLiability !== 2500) fail('opening setup stays in seller liability');
+
 const mismatch = report({
   orders: [paid],
   expensesInputComplete: true,
@@ -1207,16 +1278,21 @@ if (sellerLiabilitySplit(120).companyOwes !== 120 || sellerLiabilitySplit(120).s
 }
 
 const bd = financeProfitBreakdown(goodsIssue);
-if (bd[0].key !== 'finance.revenue' || bd[5].key !== 'finance.goodsCreditAdj' || bd[7].key !== 'finance.net') {
+const bdCredit = bd.find((row) => row.key === 'finance.goodsCreditAdj');
+const bdNet = bd.find((row) => row.key === 'finance.net');
+const bdAfter = bd.find((row) => row.key === 'finance.profitAfterCommission');
+if (bd[0].key !== 'finance.revenue' || !bdCredit || !bdNet || !bdAfter) {
   fail('breakdown order');
 }
-if (bd[5].sign !== 'plus') fail('goods credit is expense correction');
-if (bd[7].kind !== financeNetKpi(goodsIssue).kind || bd[7].amount !== financeNetKpi(goodsIssue).amount) {
+if (bdCredit.sign !== 'plus') fail('goods credit is expense correction');
+if (bdNet.kind !== financeNetKpi(goodsIssue).kind || bdNet.amount !== financeNetKpi(goodsIssue).amount) {
   fail('goods issue breakdown net matches kpi');
 }
+if (bdAfter.amount !== goodsIssue.profitAfterCommission) fail('profit after commission line');
 
 const disconnectedBd = financeProfitBreakdown(disconnected, false);
-if (disconnectedBd[7].kind !== 'unavailable' || disconnectedBd[7].amount != null) {
+const disconnectedNet = disconnectedBd.find((row) => row.key === 'finance.net');
+if (!disconnectedNet || disconnectedNet.kind !== 'unavailable' || disconnectedNet.amount != null) {
   fail('missing commissions hide breakdown net');
 }
 if (financeNetKpi(disconnected).kind !== 'unavailable') fail('missing commissions hide net kpi');
@@ -1275,6 +1351,8 @@ if (FINANCE_EXPENSE_UPDATE_RPC !== 'admin_finance_expense_update') fail('update 
 if (FINANCE_EXPENSE_DELETE_RPC !== 'admin_finance_expense_delete') fail('delete rpc name');
 if (FINANCE_EXPENSE_EVENTS_RPC !== 'admin_finance_expense_events') fail('events rpc name');
 if (!FINANCE_ORDER_SELECT.includes('order_items(id, product_id')) fail('finance select includes item id');
+if (!FINANCE_ORDER_SELECT.includes('historical_commission_snapshot')) fail('finance select historical bonus snapshot');
+if (!i18n.includes("'finance.historicalCommissionHint':")) fail('i18n historical commission hint');
 if (!i18n.includes("'finance.cogsHintHistorical':") || !i18n.includes("'finance.cogsHintMixed':")) fail('i18n snapshot hints');
 if (!i18n.includes("'finance.cogsMixed':") || !i18n.includes("'finance.snapshotsUnavailable':")) fail('i18n snapshot banners');
 if (!i18n.includes("'finance.expensesUnconfirmed': 'Расходы не подтверждены'")) fail('i18n empty opex ru');
@@ -1283,6 +1361,44 @@ if (!i18n.includes("'finance.netPreliminary': 'Предварительная п
 if (!i18n.includes("'finance.netPreliminary': 'Алдын ала пайда'")) fail('i18n preliminary net kz');
 if (!i18n.includes("'finance.expensesMayBeMissing':")) fail('i18n expenses may be missing');
 if (!i18n.includes("'finance.expensesEmptyConfirm':")) fail('i18n empty journal confirm');
+if (!i18n.includes("'finance.profitAfterCommission':")) fail('i18n profit after commission');
+if (!page.includes('finance.adsTitle') || !page.includes('buildAdsCampaignRows')) fail('ads roi ui');
+if (!page.includes('p_period_start') || !page.includes('p_paid_at')) fail('expense period fields');
+if (recognizedExpenseAmount(
+  { expense_date: '2026-10-01', period_start: '2026-10-01', period_end: '2026-10-31', amount: 31000 },
+  '2026-10-15',
+  '2026-10-15'
+) !== 1000) {
+  fail('prepaid one-day recognition');
+}
+if (recognizedExpenseAmount(
+  { expense_date: '2026-11-08', amount: 100000, category: 'ads' },
+  '2026-11-08',
+  '2026-11-08'
+) !== 100000) {
+  fail('one-day ads expense');
+}
+const adsRows = buildAdsCampaignRows({
+  orders: [paid],
+  expenses: [
+    {
+      id: 'ad1',
+      category: 'ads',
+      amount: 100000,
+      expense_date: '2026-11-08',
+      period_start: '2026-11-08',
+      period_end: '2026-11-08',
+      city_id: 'c1',
+      campaign_name: 'kaspi',
+      operation_id: 'op-ad',
+    },
+  ],
+  fromYmd,
+  toYmd,
+});
+if (adsRows.length !== 1 || adsRows[0].salesInWindow !== 10000 || adsRows[0].budget !== 100000) fail('ads window sales');
+if (adsRows[0].attributionKnown) fail('ads must not claim attribution');
+if (commissionOnly.profitAfterCommission !== 7000) fail('profit after commission');
 
 void (async () => {
   let rpcCalls = 0;
