@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3: env разделены вручную; **push BLOCKED** — агент не смог проверить JWT `ref` сохранённых Vercel ключей (нет CLI). Ветка `preview/final-07.5` локально. Lock production **включён**. `FINAL0743-PREVIEW.md`.
+**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 Preview **READY**: `7f80a69` на `preview/final-07.5`. URL `https://seller-app-2-0-i4sr6seny-tamyrhealths-projects.vercel.app` (alias `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app`). Standard Protection **вкл.** (302 → `vercel.com/sso-api`). FINAL-07.5 **не начат**. Lock **включён**. `FINAL0743-PREVIEW.md`.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -320,14 +320,22 @@ powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\final04b2-liv
 
 **FINAL-07.4.2 (2026-11-28, CLOSED PASS):** `SEED_AUTH_PROFILES_READY`. admin=1, manager=1, profiles=2, seller=0, cities/products/orders=0. Оба profiles-триггера на месте. Auth users reused, пароли не менялись. Seed/миграции/GRANT не повторять. Отчёт: `FINAL0742-REPORT.md`.
 
-**FINAL-07.4.3 (2026-11-30, ENV SPLIT DONE / git BLOCKED):** Vercel 2FA восстановлен (новый TOTP проверен). Preview и Production Environment Variables разделены вручную: по 4 имени (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `OPENAI_API_KEY`), Preview = TEST `vgfsbmmcsphmuweklvby` + Test OpenAI. `OPENAI_MODEL` / `OPENAI_INVOICE_MODEL` в Vercel **не обязательны** (код: `gpt-4o-mini` / `gpt-5.4-mini`). Redeploy не выполнялся. Commit/push **нет**. Не пушить `master`. Отчёт: `FINAL0743-PREVIEW.md`.
+**FINAL-07.4.3 (2026-11-30, Preview READY):** ветка `preview/final-07.5`. `origin/master` = `4ca41d8`. Fix commit `7f80a695b8bf040f74f8d67480fefdb243ba9a1f` (после ERROR на `0063d51`).
+
+Почему локальный tsc/`next build` прошёл, а Vercel нет: `next build` typecheck’ит `scripts/` (`tsconfig` `**/*.ts`). В `0063d51` уже был `MapSelection.selectedTransferId` и `ParsedInvoice.invoice_date/time`, а фикстуры в `scripts/check-admin-map.ts` / `scripts/check-assistant-invoice-daily.ts` отстали. Локальный tsc шёл по грязному дереву, где map-скрипт уже был поправлен, но не входил в commit. Vercel клонирует только git.
+
+Исправление: map-скрипт приведён к текущей карте (`selectedTransferId`, SKLAD как `unknown`/approx pin, не geo Almaty). Invoice-фикстуры — обязательные `invoice_date`/`invoice_time` (без `@ts-ignore` / `ignoreBuildErrors`). На дереве `0063d51` tsc падал только в этих двух файлах.
+
+Vercel `dpl_8ZWWXSqhgx37ttNFggLCzZ7t1LPp`: Branch `preview/final-07.5`, Commit `7f80a69`, target=`preview`, **READY**. URL `https://seller-app-2-0-i4sr6seny-tamyrhealths-projects.vercel.app`. Alias `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app`. HEAD `/` → **302** `https://vercel.com/sso-api?...` (Standard Protection). `ssoProtection.deploymentType=all_except_custom_domains`. Merge / Promote / Production deploy — нет. Lock **включён**.
+
+service_role read-only **ещё не выполнялась** (стоп перед мутациями и FINAL-07.5). Логин anon **не** доказательство ключа. Далее по команде: A) payload Preview `SUPABASE_SERVICE_ROLE_KEY` → `role=service_role` + `ref=vgfsbmmcsphmuweklvby`; B) GET health `auth.admin.listUsers({ perPage:1 })` без записи в БД.
 
 **Далее (только по явной команде):**
 
-1. Проверить Preview JWT `ref=vgfsbmmcsphmuweklvby` и Deployment Protection. Curated commit → push **только** `preview/final-07.5` — отдельное «да». Не пушить `master`. Production env = `vkdoosnksmezigdrqsxx`. Lock не снимать.
-2. **FINAL-07.5** — `FINAL075-TEST-PLAN.md` на Preview URL.
-3. **FINAL-07.6** — production SETUP **под lock** → проверка отказа продаж → контролируемый unlock → login admin/manager → заполнение.
-4. Не копировать ops как opening. Не Dashboard restore.
+1. Read-only проверка Preview → TEST, включая service_role. Не create/reset/чат.
+2. **FINAL-07.5** — `FINAL075-TEST-PLAN.md`.
+3. **FINAL-07.6** — production SETUP **под lock**.
+4. Не копировать ops как opening. Не Dashboard restore. Не пушить `master`.
 
 ---
 
