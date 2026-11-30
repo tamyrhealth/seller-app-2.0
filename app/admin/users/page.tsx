@@ -78,20 +78,21 @@ export default function AdminUsersPage() {
       linkPayload.can_manage_transfers = linkForm.can_manage_transfers;
     }
 
-    const { error } = await supabase.from('profiles').upsert(linkPayload, { onConflict: 'id' });
-
-    if (error) {
-      if (
-        error.message.includes('can_cancel_orders') ||
-        error.message.includes('can_create_transfers') ||
-        error.message.includes('can_manage_transfers') ||
-        error.message.includes('manager') ||
-        error.message.includes('profiles_role_check')
-      ) {
-        alert('Сначала примените SQL этапа 5.1, затем назначьте роль manager.');
-      } else {
-        alert(error.message);
-      }
+    if (!session?.access_token) {
+      alert('Нет сессии');
+      return;
+    }
+    const res = await fetch('/api/admin/users/profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ op: 'link', ...linkPayload }),
+    });
+    const json = (await res.json()) as { ok?: boolean; message?: string };
+    if (!res.ok || !json.ok) {
+      alert(json.message || 'Ошибка привязки профиля');
       return;
     }
 
@@ -124,20 +125,21 @@ export default function AdminUsersPage() {
       editPayload.can_manage_transfers = editForm.can_manage_transfers;
     }
 
-    const { error } = await supabase.from('profiles').update(editPayload).eq('id', editProfile.id);
-
-    if (error) {
-      if (
-        error.message.includes('can_cancel_orders') ||
-        error.message.includes('can_create_transfers') ||
-        error.message.includes('can_manage_transfers') ||
-        error.message.includes('manager') ||
-        error.message.includes('profiles_role_check')
-      ) {
-        alert('Сначала примените SQL этапа 5.1, затем назначьте роль manager.');
-      } else {
-        alert(error.message);
-      }
+    if (!session?.access_token) {
+      alert('Нет сессии');
+      return;
+    }
+    const res = await fetch('/api/admin/users/profile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ op: 'edit', id: editProfile.id, ...editPayload }),
+    });
+    const json = (await res.json()) as { ok?: boolean; message?: string };
+    if (!res.ok || !json.ok) {
+      alert(json.message || 'Ошибка сохранения профиля');
       return;
     }
 

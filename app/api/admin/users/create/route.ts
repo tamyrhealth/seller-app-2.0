@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { createServiceClient, createUserClient, readBearerToken } from '@/lib/assistant/supabaseServer';
+import { createServiceClient, readBearerToken } from '@/lib/assistant/supabaseServer';
+import { requireActiveAdmin } from '@/lib/requireActiveAdmin';
 
 export const runtime = 'nodejs';
 
@@ -10,11 +11,8 @@ function jsonError(status: number, code: string, message: string) {
 export async function POST(req: Request) {
   const token = readBearerToken(req);
   if (!token) return jsonError(401, 'unauthorized', 'Нужна авторизация.');
-  const userDb = createUserClient(token);
-  const { data: auth, error: authErr } = await userDb.auth.getUser();
-  if (authErr || !auth.user?.id) return jsonError(401, 'unauthorized', 'Нужна авторизация.');
-  const { data: profile } = await userDb.from('profiles').select('role').eq('id', auth.user.id).maybeSingle();
-  if (profile?.role !== 'admin') return jsonError(403, 'forbidden', 'Только администратор.');
+  const gate = await requireActiveAdmin(token);
+  if (!gate.ok) return jsonError(gate.status, gate.code, gate.message);
 
   let body: {
     email?: string;

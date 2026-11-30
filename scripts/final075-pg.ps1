@@ -87,6 +87,58 @@ function Assert-Final075TestTarget {
   Assert-Final075PinnedConnection
 }
 
+# Grant-patch identity line: db|absent|true|N or db|present|true|N. Exact field equality only.
+function Convert-Final075GrantPatchPreflight {
+  param([Parameter(Mandatory = $true)]$Raw)
+  $text = [string]$Raw
+  $line = ''
+  foreach ($part in ($text -split '[\r\n]+')) {
+    $trim = $part.Trim()
+    if ($trim.Length -gt 0) { $line = $trim }
+  }
+  if ($line.Length -eq 0) {
+    throw 'Refuse: grant-patch preflight empty'
+  }
+  $fields = $line.Split('|')
+  if ($fields.Length -ne 4) {
+    throw 'Refuse: grant-patch preflight format invalid'
+  }
+  $db = $fields[0]
+  $lock = $fields[1]
+  $profilesSel = $fields[2]
+  $selCount = $fields[3]
+  if ([string]::IsNullOrWhiteSpace($db) -or [string]::IsNullOrWhiteSpace($lock) -or [string]::IsNullOrWhiteSpace($profilesSel) -or [string]::IsNullOrWhiteSpace($selCount)) {
+    throw 'Refuse: grant-patch preflight format invalid'
+  }
+  if ($selCount -notmatch '^[0-9]+$') {
+    throw 'Refuse: grant-patch preflight format invalid'
+  }
+  return [pscustomobject]@{
+    Database            = $db
+    MaintenanceLock     = $lock
+    ProfilesSelect      = $profilesSel
+    AuthenticatedSelect = [int]$selCount
+  }
+}
+
+function Assert-Final075GrantPatchPreflight {
+  param([Parameter(Mandatory = $true)]$Raw)
+  $parsed = Convert-Final075GrantPatchPreflight -Raw $Raw
+  if ($parsed.MaintenanceLock -eq 'present') {
+    throw 'Refuse: maintenance lock table present'
+  }
+  if ($parsed.MaintenanceLock -ne 'absent') {
+    throw 'Refuse: grant-patch preflight lock field unknown'
+  }
+  if ($parsed.ProfilesSelect -eq 'false') {
+    throw 'Refuse: authenticated SELECT on profiles is false'
+  }
+  if ($parsed.ProfilesSelect -ne 'true') {
+    throw 'Refuse: grant-patch preflight profiles_select field unknown'
+  }
+  return $parsed
+}
+
 function Get-Final075PsqlConnectArgs {
   Assert-Final075PinnedConnection
   $connectArgs = @(
