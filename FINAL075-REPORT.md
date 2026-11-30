@@ -1,6 +1,6 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-База приложения `270d468` + неотправленные TEST SQL/скрипты GRANT. TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
+База приложения `0133212` (parser T075) + локальный follow-up `looksLikeInvoice` KZ. TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
 
 ## Сводка
 
@@ -11,7 +11,7 @@
 | B2 SETUP + activate | **PASS**. Остатки **527**. Активация UI `active` `2026-11-30T10:41:25Z`. Повтор `already_active` |
 | Cutover staff | **PASS** один раз: `set_accounting_cutover(p_cutover_at := 2026-11-30T00:00:00+05:00)` → 200. Сейчас `cutover_at=2026-11-29T19:00:00+00:00`, `operational_allowed=true`, `locked=true`, `can_edit=false`. Повтор → 400 `Accounting cutover is locked` (обход не делался) |
 | B3 orders | Cash/Kaspi/долг/предзаказ/manager PASS. Admin cancel N000005 + reverse PASS |
-| B4 AI | Первичный **FAIL** T075→T000075 сохранён. Parser fix + regression. Повтор исходного текста — после Preview deploy |
+| B4 AI | Первичный **FAIL** T075→T000075 сохранён. Retest исходного текста **PASS** → N000009. `Статус T000001` **PASS**. KZ Tea **FAIL** (looksLikeInvoice без қолма) — fix в дереве, ждёт push |
 
 ## B1-09 первичный FAIL (сохранён)
 
@@ -199,9 +199,20 @@ Post-REVOKE: manager inner **403**; admin inner **403**; wraps живы. Staff `
 | B4-ai-t075-primary | Sale draft Oil×1 cash seller TEST Seller city T075-A | Карточка **перемещения T000075** «не найдено» (C000001, дважды, в т.ч. после «Не перемещение») | **FAIL** (сохранён) |
 | B4-ai-t075-root | `parseTransferNumberQuery` pads `T075`→`T000075`; `parseTransferManageIntent` ставит `lookup` на любой T-номер; `T075-Oil`/`T075-A` матчились как transfer; «Не перемещение» содержало `перемещен` | Confirmed in `lib/assistant/transferManageIntent.ts` | **FAIL evidence** |
 | B4-ai-t075-fix | SKU/city `T075-*` не transfer; lookup только bare/status/verbs; `T000005`/`Прими T5`/`Прими T075`/`T000010-дан` живы; one-line `T075-Oil 1 шт` — line item | Regression: `check-assistant-transfer-manage`, `check-assistant-transfers`, `check-assistant-invoice-daily` **PASS** locally | **FIX** pending Preview retest |
-| B4-ai-t075-retest | Тот же исходный текст на Preview → карточка **продажи**, не T000075 | Ждёт commit/push `preview/final-07.5` и READY | **PENDING** |
+| B4-ai-t075-retest | Тот же исходный текст на Preview → карточка продажи Oil×1 cash TEST Seller / T075-A / 3200 | **PASS** 16:26: черновик верный. Confirm → **N000009** 16:27. Склад Oil -1 (история 16:27:39). | **PASS** |
+| B4-ai-t000001 | `Статус T000001` lookup после фикса | T000001 T075-A→T075-B, в пути Ginger×10 | **PASS** |
+| B4-ai-kz-tea | KZ `Қолма-қол` + `T075-Tea 1 дана` → sale draft | «Тауар T075-Tea не найден» (looksLikeInvoice не видел қолма/сатушы на однострочнике) | **FAIL** (сохранён); fix `paymentParse.looksLikeInvoice` + regression, ещё не на Preview |
 
-Тестовые данные **не** менялись. Confirm заказа ИИ до зелёной карточки продажи **не** делался.
+Тестовые данные исходного RU invoice **не** менялись.
+
+## Checkpoint возобновления
+
+- Commit parser: `0133212`. Ветка `preview/final-07.5`.
+- Не запушено: `looksLikeInvoice` KZ (`қолма`/`сатушы`/`detectPayment`) + test в `check-assistant-invoice-daily.ts`.
+- Заказы: … N000009 Oil cash AI. Остатки Σ **522** (opening 527 − net 5 продаж +1 отмена Ginger). Tea reserved **5**. Honey reserved **2** (наблюдение).
+- T000001 в пути Ginger 10 A→B **не** принимали.
+- Далее: push KZ fix → retest KZ без смены текста; UI перемещения/приёмка; закупки/WAC; тарифы/выплаты; расходы; Excel; mobile; concurrency; ACL batch; TS/build; Preview smoke.
+- **Не** CLOSED PASS. **Не** 07.6. **Не** Production.
 
 ## Следующие шаги (07.5, не 07.6)
 

@@ -171,11 +171,13 @@ export function looksLikeInvoice(text: string): boolean {
     );
   const hasWord = /[а-яёәғқңөұүһіa-z]{3,}/i.test(text);
   const keywords =
-    /(накладн|заказ|төлен|толен|оплач|долг|қарыз|предзаказ|подарок|сыйлық|kaspi|каспи|налич)/i.test(
+    /(накладн|заказ|төлен|толен|оплач|долг|қарыз|предзаказ|подарок|сыйлық|kaspi|каспи|налич|қолма|сатушы|продавец|invoice)/i.test(
       text
     );
+  const pay = detectPayment(text);
+  const paidCue = Boolean(pay.payment_type || pay.is_debt || pay.is_preorder || pay.paid_status);
   if (lines.length >= 2 && hasQty && hasWord) return true;
-  if (hasQty && hasWord && keywords) return true;
+  if (hasQty && hasWord && (keywords || paidCue)) return true;
   return false;
 }
 

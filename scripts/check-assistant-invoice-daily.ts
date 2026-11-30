@@ -92,6 +92,12 @@ const t075Lines = parseInvoiceItemLines(t075Invoice);
 if (!t075Lines.some((row) => row.qty === 1 && /oil/i.test(row.name))) {
   fail('T075-Oil 1 шт must parse as a line item, not as transfer T000075');
 }
+const t075Kz =
+  'T075 сату: сатушы TEST Seller қала T075-A. Қолма-қол. T075-Tea 1 дана. Пікір T075-B4-ai-kz.';
+if (!looksLikeInvoice(t075Kz)) fail('KZ қолма-қол invoice with T075-Tea must look like invoice');
+if (!parseInvoiceItemLines(t075Kz).some((row) => row.qty === 1 && /tea/i.test(row.name))) {
+  fail('T075-Tea 1 дана must parse as a line item');
+}
 
 const payWords: Array<[string, string | null, string | boolean]> = [
   ['Төленген', null, 'paid'],
