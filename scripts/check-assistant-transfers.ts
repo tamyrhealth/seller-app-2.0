@@ -177,6 +177,10 @@ for (const sample of transferSamples) {
 if (parseTransferIntent('Айгерим Алматы\n10 порошок\nдолг')) fail('debt invoice must not be transfer');
 if (!looksLikeInvoice('Айгерим Алматы\n10 порошок\nkaspi')) fail('kaspi invoice heuristic');
 if (!looksLikeInvoice('Айгерим Алматы\n10 порошок\nналичка')) fail('cash invoice heuristic');
+const t075Invoice =
+  'T075 invoice: продавец TEST Seller город T075-A. Наличные. T075-Oil 1 шт. Комментарий T075-B3-ai-oil.';
+if (!looksLikeInvoice(t075Invoice)) fail('T075 cash invoice must still look like a sale');
+if (parseTransferIntent(t075Invoice)) fail('T075 invoice must not parse as create-transfer');
 if (!looksLikeInvoice('Айгерим Алматы\nдоставка курьером\n10 порошок\nналичка')) fail('delivery sale still looks like invoice');
 if (!parseCancelIntent('Отмени заказ N000033')) fail('cancel order must stay cancel');
 
@@ -656,5 +660,13 @@ if (!users.includes('Разрешить создание перемещений'
 if (!createOrig.includes('format_transfer_number')) fail('T000001 lives in original transfer SQL');
 if (!receiveSql.includes('Only admin can receive transfers')) fail('receive remains admin-only in original SQL');
 if (panel.includes('can_create_transfers')) fail('TransfersPanel must stay unchanged for manager create flag');
+if (!panel.includes('PAGE_SIZE = 20') || !panel.includes('paged.map')) fail('transfer list pagination 20');
+if (!panel.includes("get('transfer')")) fail('open transfer from URL');
+const locPage = read('app/admin/locations/page.tsx');
+if (!locPage.includes("locationsTab === 'stock'") || !locPage.includes("locationsTab === 'transfers'")) {
+  fail('locations stock/transfers tabs');
+}
+if (!locPage.includes("locationsTab === 'preorders'")) fail('locations uncovered preorders tab');
+if (locPage.includes("href: '/admin/transfers'") || locPage.includes("'/admin/transfers'")) fail('no extra transfers nav');
 
 console.log('check-assistant-transfers: ok');

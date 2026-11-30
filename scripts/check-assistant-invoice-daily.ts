@@ -2,18 +2,24 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { detectPayment, looksLikeInvoice, paymentLabel } from '../lib/assistant/paymentParse';
 import { extractInvoiceCustomer } from '../lib/assistant/customerExtract';
-import { resolveInvoiceFromCatalogs, draftChoiceHints } from '../lib/assistant/invoiceResolve';
+import { resolveInvoiceFromCatalogs, draftChoiceHints, invoiceDateTime } from '../lib/assistant/invoiceResolve';
 import { sellerMatchesByPhone } from '../lib/assistant/invoiceSeller';
 import {
   hasInvoiceDraftSignals,
   invoiceHeaderSellerName,
+  isIncompleteInvoiceWithoutItems,
   looksLikeStockQuestion,
   mergeParsedInvoiceItems,
+  isInvoiceCustomerLine,
+  itemLooksLikeLabeledCustomer,
+  parseInvoiceItemLine,
   parseInvoiceItemLines,
+  sellerFromOrderPhrase,
 } from '../lib/assistant/invoiceLines';
+import { isUnsupportedChatOperation, normalizeParsedInvoice, type ParsedInvoice } from '../lib/assistant/invoiceParse';
 import { resolveProductQuery } from '../lib/assistant/productAliases';
 import { isAssistantRole } from '../lib/roles';
-import type { ParsedInvoice } from '../lib/assistant/invoiceParse';
+import { isBareContactLabel, isContactOrPhoneLine, stripContactDecorators } from '../lib/assistant/invoiceLayout';
 
 function fail(msg: string): never {
   console.error('FAIL', msg);
@@ -40,10 +46,10 @@ function baseParsed(over: Partial<ParsedInvoice> = {}): ParsedInvoice {
     payment_raw: 'Төленген',
     is_debt: false,
     is_preorder: true,
-    invoice_date: '',
-    invoice_time: '',
-    pickup_date: '09.11.2026',
-    pickup_time: '13:45',
+    invoice_date: '09.11.2026',
+    invoice_time: '13:45',
+    pickup_date: '',
+    pickup_time: '',
     note: '',
     items: [
       { name: 'порошок', qty: 2, is_gift: false },
@@ -79,6 +85,13 @@ const stockOk = new Map([
 ]);
 
 if (!looksLikeInvoice(SAMPLE)) fail('sample looks like invoice');
+const t075Invoice =
+  'T075 invoice: продавец TEST Seller город T075-A. Наличные. T075-Oil 1 шт. Комментарий T075-B3-ai-oil.';
+if (!looksLikeInvoice(t075Invoice)) fail('T075 cash invoice must look like invoice');
+const t075Lines = parseInvoiceItemLines(t075Invoice);
+if (!t075Lines.some((row) => row.qty === 1 && /oil/i.test(row.name))) {
+  fail('T075-Oil 1 шт must parse as a line item, not as transfer T000075');
+}
 
 const payWords: Array<[string, string | null, string | boolean]> = [
   ['Төленген', null, 'paid'],
@@ -133,6 +146,438 @@ if (sampleDraft.resolved.items.some((i) => i.unresolved)) fail('sample products 
 if (sampleDraft.resolved.customer_phone !== '+77771234567') fail('keep customer phone');
 const hints = draftChoiceHints(sampleDraft.errors);
 if (!hints.some((h) => /Kaspi|налич/i.test(h))) fail('hints must ask for Kaspi/cash');
+if (!sampleDraft.resolved.comment?.includes('Накладная: 2026-11-09 13:45')) {
+  fail(`invoice datetime must persist in comment: ${sampleDraft.resolved.comment}`);
+}
+if (sampleDraft.resolved.pickup_date) fail('paid sale must not copy invoice date into pickup_date');
+
+if (invoiceHeaderSellerName('Заказ от Айжан\nКостанай\nКрем 2\nНал') !== 'Айжан') {
+  fail('Заказ от Айжан must extract seller Айжан');
+}
+if (sellerFromOrderPhrase('Айжанның тапсырысы\nКрем 2\nНал') !== 'Айжан') {
+  fail('Айжанның тапсырысы must extract seller Айжан');
+}
+if (!isUnsupportedChatOperation('Айжан погасила долг 15000')) fail('debt repayment is unsupported');
+if (!isUnsupportedChatOperation('Клиент погасил 7000 ₸ долга')) fail('погасил 7000 долга is unsupported');
+if (!isUnsupportedChatOperation('Возврат товара: порошок 2')) fail('return is unsupported');
+if (!isUnsupportedChatOperation('Возврат порошка 1 шт.')) fail('возврат порошка is unsupported');
+if (!isUnsupportedChatOperation('Жанарыс\nКлиент Асем возвращает 1 шампунь')) {
+  fail('возвращает with seller must stay unsupported');
+}
+if (!isUnsupportedChatOperation('Клиент Асем қайтарды 1 шампунь')) fail('қайтарды is unsupported');
+if (isUnsupportedChatOperation('Айжан\nПорошок 1\nДолг')) fail('new debt invoice is not a repayment');
+if (isUnsupportedChatOperation('Жанарыс\nКлиент Асем\nШампунь 1шт\nқарыз / долг')) {
+  fail('қарыз as payment is not repayment');
+}
+if (!isIncompleteInvoiceWithoutItems('Айгерім\nТөленген')) fail('paid slip without items is incomplete');
+if (isIncompleteInvoiceWithoutItems('Сколько порошка в Астане?')) fail('stock question is not an incomplete invoice');
+
+const saleDt = invoiceDateTime(
+  baseParsed({ is_preorder: false, pickup_date: '20.11.2026', pickup_time: '10:00' }),
+  SAMPLE
+);
+if (saleDt.invoice_date !== '2026-11-09') fail(`sale date must come from invoice_date, got ${saleDt.invoice_date}`);
+if (saleDt.invoice_time !== '13:45') fail(`sale time ${saleDt.invoice_time}`);
+
+const preorderDt = invoiceDateTime(
+  baseParsed({
+    is_preorder: true,
+    invoice_date: '',
+    invoice_time: '',
+    pickup_date: '20.11.2026',
+    pickup_time: '',
+  }),
+  'Даулет Шымкент\nПредзаказ\nПластырь 4\nвыдача 20.11.2026\nКаспи'
+);
+if (preorderDt.invoice_date) fail(`preorder pickup must not become invoice_date ${preorderDt.invoice_date}`);
+
+const preorderDraft = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Марат',
+    city_name: 'Алматы',
+    customer_name: '',
+    payment_raw: 'Каспи',
+    is_preorder: true,
+    invoice_date: '',
+    invoice_time: '',
+    pickup_date: '20.11.2026',
+    pickup_time: '',
+    items: [{ name: 'шай', qty: 1, is_gift: false }],
+  }),
+  'Марат Алматы\nПредзаказ\nшай 1\nвыдача 20.11.2026\nКаспи',
+  [],
+  { sellers: otherSellers, cities, products, stockByCityProduct: stockOk }
+);
+if (!preorderDraft.resolved.is_preorder) fail('preorder flag');
+if (preorderDraft.resolved.pickup_date !== '2026-11-20') fail(`pickup ${preorderDraft.resolved.pickup_date}`);
+if (preorderDraft.resolved.invoice_date) fail(`preorder must not copy pickup into invoice_date ${preorderDraft.resolved.invoice_date}`);
+if (preorderDraft.resolved.comment && /Накладная: 2026-11-20/.test(preorderDraft.resolved.comment)) {
+  fail('pickup date must not be stored as invoice comment date');
+}
+
+const giftDraft = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Марат',
+    city_name: 'Алматы',
+    is_preorder: false,
+    invoice_date: '',
+    invoice_time: '',
+    pickup_date: '',
+    pickup_time: '',
+    payment_raw: 'Наличные',
+    items: [
+      { name: 'шай', qty: 1, is_gift: false },
+      { name: 'порошок', qty: 1, is_gift: true },
+    ],
+  }),
+  'Марат Алматы\nШай 1\nПорошок подарок 1\nНаличные',
+  [],
+  { sellers: otherSellers, cities, products, stockByCityProduct: stockOk }
+);
+if (!giftDraft.resolved.items.some((i) => i.is_gift && i.line_sum === 0)) fail('gift line must stay zero');
+if (giftDraft.resolved.is_debt) fail('gift paid invoice is not debt');
+
+const movedPickup = normalizeParsedInvoice(
+  {
+    ...baseParsed({
+      is_preorder: false,
+      invoice_date: '',
+      invoice_time: '',
+      pickup_date: '09.11.2026',
+      pickup_time: '13:45',
+    }),
+  },
+  SAMPLE
+);
+if (movedPickup.invoice_date !== '09.11.2026' || movedPickup.pickup_date) {
+  fail('non-preorder pickup leftover must move to invoice_date');
+}
+
+const phraseSeller = normalizeParsedInvoice(
+  {
+    ...baseParsed({
+      seller_name: '',
+      city_name: 'Костанай',
+      is_preorder: false,
+      invoice_date: '',
+      invoice_time: '',
+      pickup_date: '',
+      pickup_time: '',
+      payment_raw: 'Нал',
+      items: [{ name: 'крем', qty: 2, is_gift: false }],
+    }),
+  },
+  'Заказ от Айжан\nКостанай\nКрем 2\nНал'
+);
+if (phraseSeller.seller_name !== 'Айжан') fail(`Заказ от must fill seller, got ${phraseSeller.seller_name}`);
+
+const repay = normalizeParsedInvoice(
+  {
+    ...baseParsed({
+      intent: 'create_order',
+      seller_name: 'Айжан',
+      items: [{ name: 'долг', qty: 15000, is_gift: false }],
+    }),
+  },
+  'Айжан погасила долг 15000'
+);
+if (repay.intent !== 'unsupported' || repay.items.length) fail('debt repayment must not become an order');
+
+const ru06Text = 'Даулет Шымкент\nПредзаказ\nПластырь 4\nвыдача 20.11.2026\nКаспи';
+const ru06 = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: 'Даулет',
+    city_name: 'Шымкент',
+    is_preorder: true,
+    invoice_date: '',
+    invoice_time: '',
+    pickup_date: '',
+    pickup_time: '',
+    payment_raw: 'Каспи',
+    items: [{ name: 'пластырь', qty: 4, is_gift: false }],
+  }),
+  ru06Text
+);
+if (!String(ru06.pickup_date).includes('20')) fail(`ru-06 pickup ${ru06.pickup_date}`);
+if (ru06.invoice_date) fail(`ru-06 invoice_date must stay empty, got ${ru06.invoice_date}`);
+if (ru06.intent !== 'create_order') fail('ru-06 intent');
+
+const ru06Keep = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: 'Даулет',
+    is_preorder: true,
+    invoice_date: '',
+    pickup_date: '20.11.2026',
+    items: [{ name: 'пластырь', qty: 4, is_gift: false }],
+  }),
+  ru06Text
+);
+if (ru06Keep.pickup_date !== '20.11.2026') fail('do not overwrite model pickup_date');
+
+const ru07Text = 'Айжан\n09.11.2026 13:45\nПорошок 1\nТөленген';
+const ru07 = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: 'Айжан',
+    is_preorder: false,
+    invoice_date: '',
+    invoice_time: '',
+    pickup_date: '',
+    pickup_time: '',
+    payment_raw: 'Төленген',
+    items: [{ name: 'порошок', qty: 1, is_gift: false }],
+  }),
+  ru07Text
+);
+if (!String(ru07.invoice_date).includes('09')) fail(`ru-07 invoice_date ${ru07.invoice_date}`);
+if (!String(ru07.invoice_time).includes('13:45')) fail(`ru-07 invoice_time ${ru07.invoice_time}`);
+if (ru07.pickup_date) fail(`ru-07 pickup must stay empty ${ru07.pickup_date}`);
+
+const ru07Keep = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: 'Айжан',
+    is_preorder: false,
+    invoice_date: '09.11.2026',
+    invoice_time: '13:45',
+    pickup_date: '',
+    items: [{ name: 'порошок', qty: 1, is_gift: false }],
+  }),
+  ru07Text
+);
+if (ru07Keep.invoice_date !== '09.11.2026' || ru07Keep.invoice_time !== '13:45') {
+  fail('do not overwrite model invoice datetime');
+}
+
+function debtHostile(text: string, items: ParsedInvoice['items']) {
+  return normalizeParsedInvoice(
+    baseParsed({
+      intent: 'unsupported',
+      seller_name: '',
+      city_name: '',
+      customer_name: '',
+      is_debt: false,
+      is_preorder: false,
+      invoice_date: '',
+      invoice_time: '',
+      pickup_date: '',
+      pickup_time: '',
+      payment_raw: '',
+      items,
+    }),
+    text
+  );
+}
+const ru13 = debtHostile('Асем 87015550000\nПорошок 1\nДолг', [{ name: 'порошок', qty: 1, is_gift: false }]);
+if (ru13.intent !== 'create_order' || ru13.is_debt !== true) fail(`ru-13 ${ru13.intent} debt=${ru13.is_debt}`);
+if (ru13.seller_name) fail('ru-13 must not invent seller');
+if (!ru13.items.some((i) => i.qty === 1 && /порошок/i.test(i.name))) fail('ru-13 keep items');
+
+const mix03 = debtHostile('Жанарыс\nКлиент Асем\nШампунь 1шт\nқарыз / долг', [
+  { name: 'шампунь', qty: 1, is_gift: false },
+]);
+if (mix03.intent !== 'create_order' || mix03.is_debt !== true) fail(`mix-03 ${mix03.intent}`);
+
+const mix11 = debtHostile('Ербол Павлодар\nПорошок 1\nШай 1 сыйлық\nДолг', [
+  { name: 'порошок', qty: 1, is_gift: false },
+  { name: 'шай', qty: 1, is_gift: true },
+]);
+if (mix11.intent !== 'create_order' || mix11.is_debt !== true) fail(`mix-11 ${mix11.intent}`);
+
+const kz12 = normalizeParsedInvoice(
+  baseParsed({
+    intent: 'create_order',
+    seller_name: 'Айгерім',
+    invoice_date: '',
+    pickup_date: '',
+    items: [{ name: 'товар', qty: 1, is_gift: false }],
+  }),
+  'Айгерім\nТөленген'
+);
+if (kz12.intent !== 'create_order') fail('kz-12 incomplete stays create_order');
+
+const mix08 = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: '',
+    city_name: '',
+    invoice_date: '',
+    pickup_date: '',
+    payment_raw: 'Нал',
+    items: [{ name: 'крем', qty: 2, is_gift: false }],
+  }),
+  'Заказ от Айжан\nКостанай\nКрем 2\nНал'
+);
+if (mix08.seller_name !== 'Айжан') fail(`mix-08 seller ${mix08.seller_name}`);
+
+const edge01 = debtHostile('Порошок 2\nШай 1\nНаличные', [
+  { name: 'порошок', qty: 2, is_gift: false },
+  { name: 'шай', qty: 1, is_gift: false },
+]);
+if (edge01.intent !== 'create_order' || edge01.seller_name) fail('edge-01 sellerless create_order');
+
+const returnQty = normalizeParsedInvoice(
+  baseParsed({
+    intent: 'create_order',
+    items: [{ name: 'порошок', qty: 1, is_gift: false }],
+  }),
+  'Возврат порошка 1 шт.'
+);
+if (returnQty.intent !== 'unsupported' || returnQty.items.length) fail('return with qty must stay unsupported');
+
+const repayMoney = normalizeParsedInvoice(
+  baseParsed({ intent: 'create_order', items: [] }),
+  'Клиент погасил 7000 ₸ долга'
+);
+if (repayMoney.intent !== 'unsupported') fail('погасил 7000 must stay unsupported');
+
+const C046 = `Жанарыс
+Клиент: Тест Клиент 2
+1 шампунь
+2 порошок
+15.11.2026
+Қарызға`;
+if (parseInvoiceItemLine('Клиент: Тест Клиент 2')) fail('labeled client line is not an item');
+if (parseInvoiceItemLine('Клиенті: Тест Клиент 2')) fail('kz labeled client line is not an item');
+if (parseInvoiceItemLine('Покупатель: Тест Клиент 2')) fail('buyer labeled line is not an item');
+if (!isInvoiceCustomerLine('Customer: Test Client 2')) fail('customer: label');
+const c046Lines = parseInvoiceItemLines(C046);
+if (c046Lines.length !== 2) fail(`C000046 line items ${c046Lines.length}`);
+if (c046Lines.some((i) => /тест|клиент/i.test(i.name))) fail('C000046 client name must not become a line item');
+if (!c046Lines.some((i) => i.qty === 1 && /шампунь/i.test(i.name))) fail('C000046 shampoo 1');
+if (!c046Lines.some((i) => i.qty === 2 && /порошок/i.test(i.name))) fail('C000046 powder 2');
+if (itemLooksLikeLabeledCustomer('Тест клиент', C046) !== true) fail('LLM Тест клиент is the labeled customer');
+if (itemLooksLikeLabeledCustomer('порошок', C046)) fail('powder is not the customer');
+
+const numberedProduct = parseInvoiceItemLines('Жанарыс\nКлиент: Тест Клиент 2\nпластырь 500 1\nҚарызға');
+if (!numberedProduct.some((i) => i.qty === 1 && /пластырь\s*500/i.test(i.name))) {
+  fail('numbered SKU line must stay a product');
+}
+
+const c046Cust = extractInvoiceCustomer(C046, 'Zhanarys');
+if (!/тест\s+клиент\s+2/i.test(c046Cust.name || '')) fail(`C000046 customer name ${c046Cust.name}`);
+const c046Phone = extractInvoiceCustomer(
+  `Жанарыс\nКлиент: Тест Клиент 2 87071234567\n1 шампунь\n2 порошок\nҚарызға`,
+  'Zhanarys'
+);
+if (!/тест\s+клиент\s+2/i.test(c046Phone.name || '')) fail(`phone variant name ${c046Phone.name}`);
+if (c046Phone.phone !== '+77071234567') fail(`phone variant ${c046Phone.phone}`);
+
+const c046Norm = normalizeParsedInvoice(
+  baseParsed({
+    seller_name: 'Жанарыс',
+    customer_name: 'Тест Клиент 2',
+    payment_raw: 'Қарызға',
+    is_debt: true,
+    invoice_date: '15.11.2026',
+    items: [
+      { name: 'шампунь', qty: 1, is_gift: false },
+      { name: 'порошок', qty: 2, is_gift: false },
+      { name: 'Тест клиент', qty: 2, is_gift: false },
+    ],
+  }),
+  C046
+);
+if (c046Norm.items.some((i) => /тест|клиент/i.test(i.name))) fail('normalize must drop labeled-customer item');
+if (c046Norm.items.length !== 2) fail(`normalize C000046 items ${c046Norm.items.length}`);
+
+const c046Catalog = [
+  { id: 'p-shamp', name: 'ШАМПУНЬ', unit: 'pcs', price_retail: 8000, is_active: true },
+  { id: 'p-pow', name: 'ПОРОШОК ОРГ 250г', unit: 'g', price_retail: 4000, is_active: true },
+  { id: 'p-plast', name: 'ПЛАСТЫРЬ 500', unit: 'pcs', price_retail: 100, is_active: true },
+];
+const c046Stock = new Map([
+  ['c1:p-shamp', 20],
+  ['c1:p-pow', 20],
+  ['c1:p-plast', 20],
+]);
+const c046Draft = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Zhanarys',
+    customer_name: 'Тест Клиент 2',
+    payment_raw: 'Қарызға',
+    is_debt: true,
+    invoice_date: '15.11.2026',
+    items: [
+      { name: 'шампунь', qty: 1, is_gift: false },
+      { name: 'порошок', qty: 2, is_gift: false },
+      { name: 'Тест клиент', qty: 2, is_gift: false },
+    ],
+  }),
+  C046,
+  [],
+  { sellers: otherSellers, cities, products: c046Catalog, stockByCityProduct: c046Stock }
+);
+if (c046Draft.resolved.items.length !== 2) fail(`C000046 card items ${c046Draft.resolved.items.length}`);
+if (c046Draft.resolved.items.some((i) => /тест|клиент/i.test(i.raw_name))) fail('card must not keep fake customer SKU');
+if (c046Draft.resolved.total_sum !== 16000) fail(`C000046 sum ${c046Draft.resolved.total_sum}`);
+if (!c046Draft.resolved.is_debt) fail('C000046 is debt');
+if (!c046Draft.errors.some((e) => e.code === 'debt_phone')) fail('C000046 debt still requires phone');
+if (c046Draft.can_confirm) fail('C000046 cannot confirm without customer phone');
+
+const c046PaidPhone = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Zhanarys',
+    customer_name: 'Тест Клиент 2',
+    payment_raw: 'Қарызға',
+    is_debt: true,
+    invoice_date: '15.11.2026',
+    items: [
+      { name: 'шампунь', qty: 1, is_gift: false },
+      { name: 'порошок', qty: 2, is_gift: false },
+    ],
+  }),
+  `Жанарыс\nКлиент: Тест Клиент 2 87071234567\n1 шампунь\n2 порошок\n15.11.2026\nҚарызға`,
+  ['+77071234567'],
+  { sellers: otherSellers, cities, products: c046Catalog, stockByCityProduct: c046Stock }
+);
+if (c046PaidPhone.errors.some((e) => e.code === 'debt_phone')) fail('phone on labeled client clears debt_phone');
+if (c046PaidPhone.resolved.total_sum !== 16000) fail(`phoned C000046 sum ${c046PaidPhone.resolved.total_sum}`);
+
+const numberedDraft = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Zhanarys',
+    payment_raw: 'Қарызға',
+    is_debt: true,
+    items: [{ name: 'пластырь 500', qty: 1, is_gift: false }],
+  }),
+  'Жанарыс\nКлиент: Тест Клиент 2\nпластырь 500 1\nҚарызға',
+  [],
+  { sellers: otherSellers, cities, products: c046Catalog, stockByCityProduct: c046Stock }
+);
+if (!numberedDraft.resolved.items.some((i) => i.product_id === 'p-plast' && i.qty === 1)) {
+  fail('numbered product name must remain');
+}
+
+const C047 = `Жанарыс
+Тест клиент 2
+1 шампунь
+2 порошок
+15.11.2026
+Қарызға`;
+if (parseInvoiceItemLines(C047).some((i) => /тест|клиент/i.test(i.name))) {
+  fail('C000047 unlabeled customer must not become an item');
+}
+const c047Cust = extractInvoiceCustomer(C047, 'Zhanarys');
+if (!/тест\s+клиент\s+2/i.test(c047Cust.name || '')) fail(`C000047 customer ${c047Cust.name}`);
+const c047Draft = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Zhanarys',
+    customer_name: 'Тест клиент 2',
+    payment_raw: 'Қарызға',
+    is_debt: true,
+    invoice_date: '15.11.2026',
+    items: [
+      { name: 'шампунь', qty: 1, is_gift: false },
+      { name: 'порошок', qty: 2, is_gift: false },
+      { name: 'Тест клиент', qty: 2, is_gift: false },
+    ],
+  }),
+  C047,
+  [],
+  { sellers: otherSellers, cities, products: c046Catalog, stockByCityProduct: c046Stock }
+);
+if (c047Draft.resolved.items.length !== 2) fail(`C000047 items ${c047Draft.resolved.items.length}`);
+if (c047Draft.resolved.total_sum !== 16000) fail(`C000047 sum ${c047Draft.resolved.total_sum}`);
+if (!c047Draft.errors.some((e) => e.code === 'debt_phone')) fail('C000047 debt requires phone');
+if (c047Draft.can_confirm) fail('C000047 cannot confirm without phone');
 
 const completeText = `Марат Алматы
 Анар 87071234567
@@ -268,9 +713,25 @@ if (!resolve.includes('resolveInvoiceFromCatalogs')) fail('catalog resolve');
 const handleTurnSrc = read('lib/assistant/handleTurn.ts');
 if (!handleTurnSrc.includes('hasInvoiceDraftSignals')) fail('turn must open draft without customer phone');
 if (!handleTurnSrc.includes('parseInvoiceItemLines')) fail('turn must use line items even if LLM intent=question');
+if (!handleTurnSrc.includes('isUnsupportedChatOperation')) fail('turn must reject unsupported ops');
+if (!read('lib/assistant/sanitize.ts').includes('DATE_RE')) fail('dates must not be masked as phones');
+if (!read('components/AssistantOrderDraftCard.tsx').includes('data-draft-phone')) {
+  fail('debt card must expose a phone field');
+}
+if (!handleTurnSrc.includes('UNSUPPORTED_CHAT_OPERATIONS_MESSAGE')) fail('unsupported copy');
+if (!handleTurnSrc.includes('isIncompleteInvoiceWithoutItems')) fail('turn must ask for missing items');
+if (!handleTurnSrc.includes('lineItems.length === 0) parsed.items = []')) {
+  fail('turn must drop invented items when the text has no qty lines');
+}
+if (!handleTurnSrc.includes("parsed.intent === 'unsupported' && lineItems.length === 0")) {
+  fail('model unsupported must not block qty invoices');
+}
 const handleTurnBody = handleTurnSrc.slice(handleTurnSrc.indexOf('export async function generateAssistantTurn'));
 if (handleTurnBody.indexOf('parseCancelIntent') > handleTurnBody.indexOf('hasInvoiceDraftSignals')) {
   fail('cancel must run before invoice draft');
+}
+if (handleTurnBody.indexOf('isUnsupportedChatOperation') > handleTurnBody.indexOf('hasInvoiceDraftSignals')) {
+  fail('unsupported ops must run before invoice draft');
 }
 if (!resolve.includes('availableQty')) fail('invoice stock must use reserved-aware available');
 if (!resolve.includes('qty_reserved')) fail('invoice resolveOrder must select qty_reserved');
@@ -394,6 +855,128 @@ if (looksLikeStockQuestion('Айгүл\nшай 3шт\nТөленген')) fail('
 if (invoiceHeaderSellerName('Айгүл 87771234567\n2 порошок') !== 'Айгүл') {
   fail('packed Айгүл 8777… must still be the seller');
 }
+
+const ownerPhoneInvoice = `E2E-LAB Seller
+E2E-LAB
+Клиент: Приёмка 15 сентября
+тел 77019990001
+1 E2E-LAB-6000
+Оплата Kaspi
+15.09.2026`;
+if (invoiceHeaderSellerName(ownerPhoneInvoice) !== 'E2E-LAB Seller') {
+  fail(`phone line must not become seller, got ${invoiceHeaderSellerName(ownerPhoneInvoice)}`);
+}
+if (!isContactOrPhoneLine('тел 77019990001')) fail('тел + digits is contact');
+if (!isContactOrPhoneLine('телефон нөмірі 77019990001')) fail('kz phone label is contact');
+if (!isContactOrPhoneLine('WhatsApp 77019990001')) fail('whatsapp is contact');
+if (!isBareContactLabel(stripContactDecorators('тел 77019990001'))) fail('leftover тел after phone strip is not a name');
+
+const labSellers = [{ id: 'slab', display_name: 'E2E-LAB Seller', city_id: 'clab' }];
+const labCities = [
+  { id: 'clab', name: 'E2E-LAB' },
+  { id: 'c1', name: 'Астана' },
+];
+const labProducts = [
+  { id: 'p6000', name: 'E2E-LAB-6000', unit: 'pcs' as const, price_retail: 6000, is_active: true },
+];
+const labStock = new Map([['clab:p6000', 100]]);
+const labOpts = {
+  sellers: labSellers,
+  cities: labCities,
+  products: labProducts,
+  stockByCityProduct: labStock,
+};
+
+const telAsSeller = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'тел',
+    city_name: 'тел',
+    payment_raw: 'Kaspi',
+    invoice_date: '15.09.2026',
+    items: [{ name: 'E2E-LAB-6000', qty: 1, is_gift: false }],
+  }),
+  ownerPhoneInvoice,
+  [],
+  labOpts
+);
+if (telAsSeller.resolved.seller_id !== 'slab') {
+  fail(`header seller wins over тел, got ${telAsSeller.resolved.seller_name} ${telAsSeller.errors.map((e) => e.code).join(',')}`);
+}
+if (telAsSeller.resolved.city_id !== 'clab') fail(`city must stay E2E-LAB not тел, got ${telAsSeller.resolved.city_name}`);
+
+const kzHist = `E2E-LAB Seller
+E2E-LAB
+Клиент: Қабылдау 15 қыркүйек
+телефон нөмірі 77019990001
+1 E2E-LAB-6000
+Kaspi
+15.09.2026`;
+if (invoiceHeaderSellerName(kzHist) !== 'E2E-LAB Seller') fail('kz phone label must not be seller');
+const kzResolved = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'тел',
+    payment_raw: 'Kaspi',
+    invoice_date: '15.09.2026',
+    items: [{ name: 'E2E-LAB-6000', qty: 1, is_gift: false }],
+  }),
+  kzHist,
+  [],
+  labOpts
+);
+if (kzResolved.resolved.seller_id !== 'slab') fail('kz historical header seller');
+
+const noPrefixPhone = ownerPhoneInvoice.replace('тел 77019990001', '8 (701) 999-00-01');
+if (invoiceHeaderSellerName(noPrefixPhone) !== 'E2E-LAB Seller') fail('bare phone must not be seller');
+
+const opInvoice = `E2E-LAB Seller
+E2E-LAB
+Клиент: Оператив
+тел 77019990001
+1 E2E-LAB-6000
+Оплата Kaspi`;
+if (invoiceHeaderSellerName(opInvoice) !== 'E2E-LAB Seller') fail('operational invoice still uses catalog seller');
+
+const unknownSeller = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Неизвестный продавец XYZ',
+    payment_raw: 'Kaspi',
+    items: [{ name: 'E2E-LAB-6000', qty: 1, is_gift: false }],
+  }),
+  `Неизвестный продавец XYZ
+E2E-LAB
+1 E2E-LAB-6000
+Kaspi`,
+  [],
+  labOpts
+);
+if (unknownSeller.resolved.seller_id) fail('unknown seller must not auto-match');
+if (!unknownSeller.errors.some((e) => e.code === 'seller_not_found' || e.code === 'seller_missing')) {
+  fail('unknown seller still blocked');
+}
+
+const ambLab = resolveInvoiceFromCatalogs(
+  baseParsed({
+    seller_name: 'Айгүл',
+    payment_raw: 'Kaspi',
+    items: [{ name: 'E2E-LAB-6000', qty: 1, is_gift: false }],
+  }),
+  `Айгүл
+E2E-LAB
+1 E2E-LAB-6000
+Kaspi`,
+  [],
+  {
+    sellers: [
+      { id: 's1', display_name: 'Айгүл', city_id: 'clab' },
+      { id: 's2', display_name: 'Айгуль', city_id: 'c1' },
+    ],
+    cities: labCities,
+    products: labProducts,
+    stockByCityProduct: labStock,
+  }
+);
+if (ambLab.resolved.seller_id) fail('ambiguous seller still not auto-picked');
+if (!ambLab.errors.some((e) => e.code === 'seller_ambiguous')) fail('keep seller_ambiguous');
 
 const shtLines = parseInvoiceItemLines('шай 3шт\nшампунь 2 шт\n2шт драже');
 if (shtLines.length !== 3) fail(`шт trio length ${shtLines.length} ${JSON.stringify(shtLines)}`);
@@ -601,8 +1184,8 @@ const droppedRecovered = resolveInvoiceFromCatalogs(
   [],
   { sellers: smokeSellers, cities, products: smokeCatalog, stockByCityProduct: smokeStock }
 );
-if (!droppedRecovered.resolved.items.some((i) => i.product_id === 'p-shamp' && i.qty === 2)) {
-  fail('LLM-only shampoo must not be dropped when other lines parsed');
+if (droppedRecovered.resolved.items.some((i) => i.product_id === 'p-shamp')) {
+  fail('LLM-only shampoo without a qty line must not enter the draft');
 }
 if (droppedRecovered.resolved.items.filter((i) => i.product_id === 'p-pow').length !== 1) {
   fail('powder must not duplicate after LLM merge');
@@ -761,6 +1344,20 @@ if (resolve.includes('parsed.is_preorder === true || keywords.is_preorder')) {
 }
 
 const parse = read('lib/assistant/invoiceParse.ts');
+if (!parse.includes('invoiceModelName')) fail('invoice model split');
+if (!parse.includes('OPENAI_INVOICE_MODEL') && !read('lib/assistant/runModel.ts').includes('OPENAI_INVOICE_MODEL')) {
+  fail('OPENAI_INVOICE_MODEL must be readable for a quick revert');
+}
+if (!read('lib/assistant/limits.ts').includes("ASSISTANT_INVOICE_DEFAULT_MODEL = 'gpt-5.4-mini'")) {
+  fail('invoice default model');
+}
+const corpus = read('scripts/invoice-parse-corpus.ts');
+if ((corpus.match(/id: '/g) || []).length < 40) fail('invoice compare corpus must have 40+ cases');
+if (!corpus.includes("lang: 'kz'") || !corpus.includes("lang: 'mix'")) fail('corpus must include kz and mixed invoices');
+if (!read('scripts/compare-invoice-models.ts').includes('confirm_order')) {
+  fail('compare script must explicitly avoid creating orders');
+}
+if (!read('lib/assistant/runModel.ts').includes("model: modelName()")) fail('Q&A still uses modelName');
 if (!parse.includes('это НЕ Kaspi')) fail('parse prompt paid vs method');
 if (!parse.includes('qty может стоять до или после')) fail('parse prompt qty both sides');
 if (!parse.includes('Клиент и телефон НЕ обязательны')) fail('parse prompt customer optional');
@@ -772,5 +1369,64 @@ if (!lines.includes('штук(?:а|и)?')) fail('keep шт/штук unit token')
 const invoiceSellerSrc = read('lib/assistant/invoiceSeller.ts');
 if (!invoiceSellerSrc.includes('invoiceHeaderSellerName')) fail('seller resolve must prefer header line');
 if (!parse.includes('НЕ делают предзаказ')) fail('parse prompt date is not preorder');
+if (!parse.includes('invoice_date')) fail('parse schema invoice_date');
+if (!parse.includes('invoice_date/invoice_time')) fail('parse prompt sale datetime fields');
+if (parse.includes('запиши их в pickup_date/pickup_time как данные накладной')) {
+  fail('sale datetime must not be written to pickup_*');
+}
+if (!parse.includes('Заказ от')) fail('parse prompt Заказ от seller');
+if (!parse.includes('тапсырысы')) fail('parse prompt тапсырысы seller');
+if (!parse.includes('unsupported')) fail('parse prompt unsupported ops');
+if (!parse.includes('даже без продавца')) fail('create_order without seller');
+if (!parse.includes('это данные клиента, не товар')) fail('parse prompt client label is not a product');
+if (!parse.includes('строка 1 продавец')) fail('parse prompt positional format');
+if (!read('lib/assistant/invoiceLayout.ts').includes('splitInvoiceLayout')) fail('positional layout splitter');
+if (!read('lib/assistant/invoiceLines.ts').includes('splitInvoiceLayout')) fail('item parse must skip seller/customer lines');
+if (!lines.includes('isInvoiceCustomerLine') || !lines.includes('itemLooksLikeLabeledCustomer')) {
+  fail('customer labeled lines must not parse as items');
+}
+if (!invoiceResolveSrc.includes('itemLooksLikeLabeledCustomer')) fail('resolver must drop labeled-customer LLM items');
+if (!lines.includes('retainInvoiceItemsWithQtyEvidence') || !lines.includes('peelInvoiceHeaderCity')) {
+  fail('qty evidence and header city peel');
+}
+if (!parse.includes('retainInvoiceItemsWithQtyEvidence') || !parse.includes('peelInvoiceHeaderCity')) {
+  fail('normalize must peel city and drop qty-less LLM items');
+}
+if (!invoiceResolveSrc.includes('retainInvoiceItemsWithQtyEvidence')) fail('resolver must drop qty-less LLM items');
+if (!corpus.includes("id: 'edge-13'")) fail('C000046 regression belongs in the corpus');
+if (!parse.includes('новая накладная в долг')) fail('parse prompt debt sale vs repayment');
+if (!parse.includes('firstInvoiceDateInText') || !parse.includes('pickupDateFromIssueText')) {
+  fail('normalize must reuse invoice date helpers');
+}
+if (!invoiceResolveSrc.includes('firstInvoiceDateInText') || !invoiceResolveSrc.includes('pickupDateFromIssueText')) {
+  fail('resolver must reuse the same date helpers');
+}
+if (!corpus.includes("id: 'ru-06'") || !corpus.includes("id: 'ru-13'") || !corpus.includes("id: 'mix-11'")) {
+  fail('corpus must keep date and debt regression ids');
+}
+if (!corpus.includes("id: 'kz-12'") || !corpus.includes("id: 'mix-08'") || !corpus.includes("id: 'edge-01'")) {
+  fail('corpus must keep previously fixed ids');
+}
+const invoiceDateTimeFn = invoiceResolveSrc.slice(
+  invoiceResolveSrc.indexOf('export function invoiceDateTime'),
+  invoiceResolveSrc.indexOf('export function toDraftPreview')
+);
+if (/invoice_date\s*=\s*[^\n]*parsed\.pickup_date/.test(invoiceDateTimeFn)) {
+  fail('invoiceDateTime must not use pickup as sale date');
+}
+if (!invoiceDateTimeFn.includes('parsed.invoice_date')) fail('invoiceDateTime must read invoice_date');
+if (!read('lib/assistant/resolveOrder.ts').includes('Накладная:')) fail('invoice datetime comment');
+if (!read('app/api/assistant/orders/update/route.ts').includes('invoice_date')) fail('update API invoice_date');
+if (!corpus.includes('invoiceDateIncludes') || !corpus.includes('pickupDateIncludes')) {
+  fail('corpus must split invoice vs pickup dates');
+}
+if (corpus.includes('dateIncludes')) fail('do not score sale date via pickup/note blob');
+if (!corpus.includes("intent: 'unsupported'")) fail('corpus unsupported cases');
+if (!read('scripts/compare-invoice-models.ts').includes('invoiceDateIncludes')) {
+  fail('compare scorer must check invoice_date separately');
+}
+if (read('scripts/compare-invoice-models.ts').includes('${got.pickup_date} ${got.pickup_time} ${got.note}')) {
+  fail('compare must not treat pickup as sale date');
+}
 
 console.log('assistant-invoice-daily checks ok');

@@ -294,16 +294,29 @@ export function hasInvoiceDraftSignals(text: string): boolean {
   return lines.length >= 2;
 }
 
+function invoiceClauseLines(text: string): string[] {
+  const lines: string[] = [];
+  for (const line of String(text || '')
+    .split(/\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const clauses = line
+      .split(/(?<=[.;])\s+/)
+      .map((s) => s.replace(/[.;]+$/g, '').trim())
+      .filter(Boolean);
+    if (clauses.length > 1) lines.push(...clauses);
+    else lines.push(line);
+  }
+  return lines;
+}
+
 export function parseInvoiceItemLines(text: string): ParsedInvoiceItem[] {
   const items: ParsedInvoiceItem[] = [];
   const layout = splitInvoiceLayout(text);
   const skip = new Set(
     [layout.sellerLine, layout.customerLine].filter((line): line is string => Boolean(line))
   );
-  for (const line of String(text || '')
-    .split(/\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)) {
+  for (const line of invoiceClauseLines(text)) {
     if (skip.has(line)) continue;
     if (isInvoiceMetaLine(line) || lineHasPhone(line)) continue;
     const item = parseInvoiceItemLine(line);

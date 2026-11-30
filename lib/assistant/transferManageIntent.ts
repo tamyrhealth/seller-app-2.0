@@ -20,9 +20,27 @@ function formatTransferNumber(n: string): string {
   return digits.length >= 6 ? `T${digits}` : `T${digits.padStart(6, '0')}`;
 }
 
+/**
+ * Canonical transfer numbers are `T` + digits (padded to 6). Do not treat
+ * hyphenated SKU/city tokens (`T075-Oil`, `T075-A`) as transfer numbers.
+ * Kazakh case suffixes such as `T000010-дан` stay valid.
+ */
 export function parseTransferNumberQuery(text: string): string | null {
-  const m = /(?:^|[^\w])t\s*0*(\d{1,8})(?:\b|$)/i.exec(text);
-  return m ? formatTransferNumber(m[1]) : null;
+  const re = /(?:^|[^\w])t\s*0*(\d{1,8})(?!-[A-Za-z])(?:\b|$)/gi;
+  let m: RegExpExecArray | null;
+  let first: string | null = null;
+  let canonical: string | null = null;
+  while ((m = re.exec(text))) {
+    const formatted = formatTransferNumber(m[1]);
+    if (!first) first = formatted;
+    const token = m[0].replace(/^[^\w]*t\s*/i, '');
+    if (/^0*\d{6,}$/.test(token)) canonical = formatted;
+  }
+  return canonical ?? first;
+}
+
+function isBareTransferNumberMessage(raw: string): boolean {
+  return /^t\s*0*\d{1,8}[.,;:!?]*$/i.test(raw.trim());
 }
 
 const COUNT_UNIT = '(?:штук(?:а|и)?|шт|pcs|дана(?:сы)?)';
@@ -138,7 +156,8 @@ export function parseTransferManageIntent(text: string): TransferManageIntent | 
   const shortage =
     /(недостач|спиши недостач|оформи недостач|жетіспеу|write.?off|потерял|утер|жоғал|lost)/i.test(raw);
   const lookupWord = /(где|статус|покажи|история|список|что с)/i.test(raw);
-  const transferWord = /(перемещен\w*|отправк\w*|\btransfer\b)/i.test(raw);
+  const transferWord =
+    /(?<!(?:не|not)\s+)(перемещен\w*|отправк\w*|\btransfer\b)/i.test(raw);
   const inTransitList =
     /(ожида\w*.{0,24}при[её]м|ждут\s+при[её]м|к при[её]мк|непринят|в пути|awaiting|pending\s+receiv|waiting\s+(for\s+)?receiv)/i.test(
       raw
@@ -152,7 +171,7 @@ export function parseTransferManageIntent(text: string): TransferManageIntent | 
   if (shortage && (transferNumber || transferWord)) kind = 'shortage';
   else if (ret && (transferNumber || transferWord)) kind = 'return_remainder';
   else if (receive && (transferNumber || transferWord)) kind = 'receive';
-  else if (transferNumber) kind = 'lookup';
+  else if (transferNumber && (lookupWord || transferWord || isBareTransferNumberMessage(raw))) kind = 'lookup';
   else if (lookupWord && transferWord) kind = 'list';
   else return null;
 

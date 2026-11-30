@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 **CLOSED PASS** (`GRANT_CLOSE_SQL_VERIFY_PASS`; public_owners postgres 54/301; 38 internals без EXECUTE у API/PUBLIC). FINAL-07.5 **не начат** — план `FINAL075-PLAN.md`. Lock **включён**. Отчёт: `FINAL0743-REPORT.md`.
+**Актуальность:** 2026-11-30. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **IN PROGRESS** на hosted TEST `vgfsbmmcsphmuweklvby` / Preview `preview/final-07.5`. B0–B3 PASS. B4 AI: первичный FAIL `T075`→`T000075` (сохранён); parser fix в дереве, повтор исходного текста после Preview READY. Отчёт: `FINAL075-REPORT.md`. Lock Production **включён**.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -336,11 +336,7 @@ Staff: `SEED_TEST_STAFF_DONE`. Profile API admin **200**, manager/seller **403**
 
 **Правила после 07.4.3:** миграции только `postgres`; явные минимальные GRANT; post-migration ACL/RLS/secdef verify (`final075_acl_failclosed.sql`); global+schema default ACL; не трогать `supabase_admin` defaults без обоснования. Подробности: `FINAL0743-REPORT.md`.
 
-**Далее (только по явной команде):**
-
-1. **FINAL-07.5** — синтетика + непустая изоляция + процессы + AI + финансы; план `FINAL075-PLAN.md`. Не начинать без команды.
-2. **FINAL-07.6** — production SETUP **под lock**. Сначала отдельный read-only Production ACL preflight (не копировать TEST patch).
-3. Не пушить `master`. Не Promote.
+**Checkpoint 07.5:** B3 принят. AI FAIL T075 не обходить сменой данных. После push — retest исходного invoice на Preview. Не CLOSED PASS. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote.
 
 ---
 

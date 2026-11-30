@@ -40,10 +40,27 @@ if (actorCanManageTransfers('manager', true).allowed !== true) fail('manage-only
 if (isAssistantRole('seller')) fail('seller is not assistant');
 
 if (parseTransferNumberQuery('Прими T000005') !== 'T000005') fail('parse T000005');
+if (parseTransferNumberQuery('Прими T5') !== 'T000005') fail('shorthand T5 still pads to T000005');
+if (parseTransferNumberQuery('T075-Oil') !== null) fail('T075-Oil is a SKU prefix, not a transfer');
+if (parseTransferNumberQuery('город T075-A') !== null) fail('T075-A is a city prefix, not a transfer');
+if (parseTransferNumberQuery('T000010-дан 2 дана') !== 'T000010') fail('Kazakh T000010-дан stays a transfer');
+if (parseTransferNumberQuery('T075 invoice T000005') !== 'T000005') fail('prefer canonical T000005 over T075 prefix');
+if (parseTransferManageIntent('T000005')?.kind !== 'lookup') fail('bare T000005 is lookup');
+if (parseTransferManageIntent('Прими T075')?.transferNumber !== 'T000075') fail('Прими T075 still means transfer 75');
+const t075Invoice =
+  'T075 invoice: продавец TEST Seller город T075-A. Наличные. T075-Oil 1 шт. Комментарий T075-B3-ai-oil.';
+if (parseTransferManageIntent(t075Invoice)) fail('T075 invoice with SKU/city prefixes must not be transfer lookup');
+if (parseTransferIntent(t075Invoice)) fail('T075 invoice must not be create-transfer');
+if (parseTransferManageIntent('Не перемещение. ' + t075Invoice)) {
+  fail('denying transfer must still not parse T075 prefixes as T000075');
+}
 if (parseTransferManageIntent('Прими T000005')?.kind !== 'receive') fail('receive intent');
 if (parseTransferManageIntent('Верни остаток T000005')?.kind !== 'return_remainder') fail('return intent');
 if (parseTransferManageIntent('Недостача T000005 причина: бой')?.kind !== 'shortage') fail('shortage intent');
 if (parseTransferManageIntent('Недостача T000005 причина: бой')?.reason !== 'бой') fail('shortage reason');
+const shortQty = parseTransferManageIntent('T000010 недостача 1, причина бой посылки');
+if (shortQty?.kind !== 'shortage' || shortQty.qtyHint !== 1) fail('shortage qtyHint 1');
+if (shortQty.items.some((row) => /недостач/i.test(row.raw_name))) fail('недостача must not be parsed as SKU');
 const shortageExact = parseTransferManageIntent(
   'Оформи недостачу 1 штуки порошка ОРГ 250 г по перемещению T000011. Причина: потеря при перевозке.'
 );
