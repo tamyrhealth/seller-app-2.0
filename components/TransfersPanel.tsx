@@ -122,6 +122,7 @@ export default function TransfersPanel({
   const [createDraftReady, setCreateDraftReady] = useState(false);
   const recvSeededFor = useRef<string | null>(null);
   const eventsReq = useRef(0);
+  const eventsForId = useRef<string | null>(null);
 
   useEffect(() => {
     const saved = readFormDraft<{
@@ -223,13 +224,22 @@ export default function TransfersPanel({
       });
   }, [load]);
 
+  function resetEventsView(nextId: string | null) {
+    eventsReq.current += 1;
+    eventsForId.current = nextId;
+    setEvents([]);
+    setEventsLoading(Boolean(nextId));
+  }
+
   function closeTransferCard() {
+    resetEventsView(null);
     setOpenId(null);
     clearFormDraft(openDraftKey);
     replaceSearchParam('transfer', null);
   }
 
   function openTransferCard(row: TransferRow) {
+    if (eventsForId.current !== row.id) resetEventsView(row.id);
     setOpenId(row.id);
     writeFormDraft(openDraftKey, { id: row.id, number: row.transfer_number });
     replaceSearchParam('transfer', row.transfer_number);
@@ -259,6 +269,7 @@ export default function TransfersPanel({
           recvDraft.shortageReason)
     );
     if (/cancel(l?)ed/i.test(row.status) && !hasDraft && !urlNeedle) return;
+    if (eventsForId.current !== row.id) resetEventsView(row.id);
     setOpenId(row.id);
     writeFormDraft(openDraftKey, { id: row.id, number: row.transfer_number });
     if (urlNeedle) setQ(row.transfer_number);
