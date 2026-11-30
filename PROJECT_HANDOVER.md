@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 Preview **READY**: `7f80a69` на `preview/final-07.5`. URL `https://seller-app-2-0-i4sr6seny-tamyrhealths-projects.vercel.app` (alias `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app`). Standard Protection **вкл.** (302 → `vercel.com/sso-api`). FINAL-07.5 **не начат**. Lock **включён**. `FINAL0743-PREVIEW.md`.
+**Актуальность:** 2026-11-30. FINAL-07.4.2 **CLOSED PASS**. FINAL-07.4.3 **BLOCKED**: Preview READY `e137628`, но read-only service_role probe на живом Preview не выполнен — Standard Protection даёт 302 `vercel.com/sso-api` (CLI token не проходит, защиту не ослабляли). Временный GET `/api/admin/final0743-preview-probe` **ещё на ветке**. FINAL-07.5 **не начат**. Lock **включён**.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -328,14 +328,14 @@ powershell -STA -NoProfile -ExecutionPolicy Bypass -File .\scripts\final04b2-liv
 
 Vercel `dpl_8ZWWXSqhgx37ttNFggLCzZ7t1LPp`: Branch `preview/final-07.5`, Commit `7f80a69`, target=`preview`, **READY**. URL `https://seller-app-2-0-i4sr6seny-tamyrhealths-projects.vercel.app`. Alias `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app`. HEAD `/` → **302** `https://vercel.com/sso-api?...` (Standard Protection). `ssoProtection.deploymentType=all_except_custom_domains`. Merge / Promote / Production deploy — нет. Lock **включён**.
 
-service_role read-only **ещё не выполнялась** (стоп перед мутациями и FINAL-07.5). Логин anon **не** доказательство ключа. Далее по команде: A) payload Preview `SUPABASE_SERVICE_ROLE_KEY` → `role=service_role` + `ref=vgfsbmmcsphmuweklvby`; B) GET health `auth.admin.listUsers({ perPage:1 })` без записи в БД.
+Временный GET `/api/admin/final0743-preview-probe` (commit `e137628`, deploy `fltn3kzn8` READY): только `VERCEL_ENV=preview`; без Bearer → 401; URL TEST до service_role; JWT `role`/`ref`; иначе стоп; `listUsers({perPage:1})`; ответ только PASS/FAIL. Unauth снаружи Preview: **302 SSO** (диагностика без Vercel login недоступна). Admin/manager вызовы с живого Preview **не выполнены** (нет SSO-сессии агента). Защиту не отключали, bypass не создавали. Endpoint **не удаляли** до успешного admin PASS.
 
 **Далее (только по явной команде):**
 
-1. Read-only проверка Preview → TEST, включая service_role. Не create/reset/чат.
-2. **FINAL-07.5** — `FINAL075-TEST-PLAN.md`.
+1. Владелец: Vercel SSO на Preview → TEST admin Bearer на probe → прислать только PASS/FAIL (без ключей). Затем удалить endpoint, push, READY без route.
+2. **FINAL-07.5** — не начинать до CLOSE PASS.
 3. **FINAL-07.6** — production SETUP **под lock**.
-4. Не копировать ops как opening. Не Dashboard restore. Не пушить `master`.
+4. Не пушить `master`. Не Promote.
 
 ---
 
