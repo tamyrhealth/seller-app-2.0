@@ -1,6 +1,6 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-База приложения `0133212` (parser T075) + локальный follow-up `looksLikeInvoice` KZ. TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
+База `b63a52f` + unpushed TransfersPanel event reload. TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
 
 ## Сводка
 
@@ -11,7 +11,8 @@
 | B2 SETUP + activate | **PASS**. Остатки **527**. Активация UI `active` `2026-11-30T10:41:25Z`. Повтор `already_active` |
 | Cutover staff | **PASS** один раз: `set_accounting_cutover(p_cutover_at := 2026-11-30T00:00:00+05:00)` → 200. Сейчас `cutover_at=2026-11-29T19:00:00+00:00`, `operational_allowed=true`, `locked=true`, `can_edit=false`. Повтор → 400 `Accounting cutover is locked` (обход не делался) |
 | B3 orders | Cash/Kaspi/долг/предзаказ/manager PASS. Admin cancel N000005 + reverse PASS |
-| B4 AI | Первичный **FAIL** T075→T000075 сохранён. Retest исходного текста **PASS** → N000009. `Статус T000001` **PASS**. KZ Tea **FAIL** (looksLikeInvoice без қолма) — fix в дереве, ждёт push |
+| B4 AI | RU **PASS** N000009. KZ primary FAILs сохранены. Retest `b63a52f` **PASS** N000010 Tea×1 800 TEST Seller / T075-A |
+| B5 transfers | T000001 receive PASS (история после reload). T000002 A→C Soap×2, recv 1 + shortage 1 **PASS**. UI history stale after mutate = **FAIL** (fix в дереве) |
 
 ## B1-09 первичный FAIL (сохранён)
 
@@ -202,16 +203,19 @@ Post-REVOKE: manager inner **403**; admin inner **403**; wraps живы. Staff `
 | B4-ai-t075-retest | Тот же исходный текст на Preview → карточка продажи Oil×1 cash TEST Seller / T075-A / 3200 | **PASS** 16:26: черновик верный. Confirm → **N000009** 16:27. Склад Oil -1 (история 16:27:39). | **PASS** |
 | B4-ai-t000001 | `Статус T000001` lookup после фикса | T000001 T075-A→T075-B, в пути Ginger×10 | **PASS** |
 | B4-ai-kz-tea | KZ `Қолма-қол` + `T075-Tea 1 дана` → sale draft | 16:28 C000001: «Тауар T075-Tea не найден» | **FAIL** (сохранён) |
-| B4-ai-kz-tea-retest | After `f2e08ba` looksLikeInvoice | C000002 16:33: черновик Tea×1 / 800 / Наличные, но продавец/город пустые (`сатушы`/`қала` без двоеточия) | **FAIL** (сохранён). Confirm **не** жали. Fix `labeledInvoiceSeller/City` в дереве |
-| B5-xfer-recv | UI receive T000001 Ginger×10 | Статус **Получено** 16:31:15 TEST Admin, получено 10, в пути 0. История карточки «Событий нет» (наблюдение) | **PASS** receive |
+| B4-ai-kz-tea-retest | After `f2e08ba` looksLikeInvoice | C000002 16:33: черновик Tea×1 / 800 / Наличные, но продавец/город пустые | **FAIL** (сохранён). Confirm **не** жали |
+| B4-ai-kz-tea-retest2 | After `b63a52f` same KZ text | C000003 16:38: TEST Seller / T075-A / нал / Tea×1 / 800. Confirm **N000010** 16:39 | **PASS** |
+| B5-xfer-recv | UI receive T000001 Ginger×10 | Статус **Получено** 16:31:15. Сразу после mutate «Событий нет»; после reload: `16:31:15 · Получение · TEST Admin`. Opening `created` нет | **FAIL** stale history (сохранён) + receive **PASS** |
+| B5-xfer-create | A→C Soap×2 comment T075-B5-xfer-ac | **T000002** 16:41:25 in_transit | **PASS** |
+| B5-xfer-partial-shortage | recv 1 + shortage 1 reason T075-B5-shortage-test | Закрыто с недостачей: получено 1 / списано 1 / в пути 0. History after mutate still only Отправка | **PASS** mutate; **FAIL** history refresh |
 
 Тестовые данные исходного RU invoice **не** менялись.
 
 ## Checkpoint возобновления
 
-- HEAD will be KZ seller/city label fix after this commit. Parser `0133212`. looksLikeInvoice `f2e08ba`. T000001 **получено**.
-- Заказы: N000009 Oil cash AI. Σ on_hand **522** до receive (receive не меняет Σ). Tea reserved **5**. Honey reserved **2**.
-- Далее: Preview READY → повтор **того же** KZ текста, Confirm только если TEST Seller / T075-A / Tea×1 / 800. Затем закупки/WAC, тарифы, расходы, Excel, mobile, concurrency, ACL, TS/build.
+- Pushed: `b63a52f`. Next commit: TransfersPanel `loadEvents` after mutate + stale-response guard.
+- N000009 Oil, N000010 Tea. T000001 received, T000002 closed with shortage (Soap 1 lost). Σ expected **520** (522 − Tea − shortage Soap).
+- Далее: Preview event-reload; purchase lot + WAC; expenses; payouts; Excel; mobile; concurrency; ACL; TS/build.
 - **Не** CLOSED PASS. **Не** 07.6. **Не** Production.
 
 ## Следующие шаги (07.5, не 07.6)

@@ -662,6 +662,8 @@ if (!receiveSql.includes('Only admin can receive transfers')) fail('receive rema
 if (panel.includes('can_create_transfers')) fail('TransfersPanel must stay unchanged for manager create flag');
 if (!panel.includes('PAGE_SIZE = 20') || !panel.includes('paged.map')) fail('transfer list pagination 20');
 if (!panel.includes("get('transfer')")) fail('open transfer from URL');
+if (!panel.includes('loadEvents(openRow.id)')) fail('receive/shortage/return must reload transfer events');
+if (!panel.includes('eventsReq')) fail('transfer event fetch must drop stale responses');
 const locPage = read('app/admin/locations/page.tsx');
 if (!locPage.includes("locationsTab === 'stock'") || !locPage.includes("locationsTab === 'transfers'")) {
   fail('locations stock/transfers tabs');

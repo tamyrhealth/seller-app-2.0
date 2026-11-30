@@ -120,6 +120,7 @@ export default function TransfersPanel({
   const openDraftKey = formDraftKey({ userId: 'session', role: 'admin', form: 'transfer-open' });
   const [createDraftReady, setCreateDraftReady] = useState(false);
   const recvSeededFor = useRef<string | null>(null);
+  const eventsReq = useRef(0);
 
   useEffect(() => {
     const saved = readFormDraft<{
@@ -263,19 +264,29 @@ export default function TransfersPanel({
     if (!urlNeedle) replaceSearchParam('transfer', row.transfer_number);
   }, [transfers, openDraftKey]);
 
+  const loadEvents = useCallback(async (transferId: string) => {
+    const req = ++eventsReq.current;
+    const { data, error } = await supabase
+      .from('stock_transfer_events')
+      .select('id, action, actor_id, details, created_at')
+      .eq('transfer_id', transferId)
+      .order('created_at', { ascending: true });
+    if (req !== eventsReq.current) return;
+    if (error) {
+      setEvents([]);
+      return;
+    }
+    setEvents((data || []) as TransferEvent[]);
+  }, []);
+
   useEffect(() => {
     if (!openId) {
       setEvents([]);
       recvSeededFor.current = null;
       return;
     }
-    supabase
-      .from('stock_transfer_events')
-      .select('id, action, actor_id, details, created_at')
-      .eq('transfer_id', openId)
-      .order('created_at', { ascending: true })
-      .then(({ data }) => setEvents((data || []) as TransferEvent[]));
-  }, [openId]);
+    void loadEvents(openId);
+  }, [openId, loadEvents]);
 
   useEffect(() => {
     if (!openId) return;
@@ -446,6 +457,7 @@ export default function TransfersPanel({
         if (error) throw new Error(error.message);
       });
       await load();
+      await loadEvents(openRow.id);
       onChanged();
     } catch (err) {
       alert(mapTransferRpcError(err instanceof Error ? err.message : 'Не удалось подтвердить получение'));
@@ -495,6 +507,7 @@ export default function TransfersPanel({
       });
       setShortageReason('');
       await load();
+      await loadEvents(openRow.id);
       onChanged();
     } catch (err) {
       alert(mapTransferRpcError(err instanceof Error ? err.message : 'Не удалось зафиксировать недостачу'));
@@ -517,6 +530,7 @@ export default function TransfersPanel({
         if (error) throw new Error(error.message);
       });
       await load();
+      await loadEvents(openRow.id);
       onChanged();
     } catch (err) {
       alert(mapTransferRpcError(err instanceof Error ? err.message : 'Не удалось отменить перемещение'));

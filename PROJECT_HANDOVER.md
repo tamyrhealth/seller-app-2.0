@@ -336,7 +336,7 @@ Staff: `SEED_TEST_STAFF_DONE`. Profile API admin **200**, manager/seller **403**
 
 **Правила после 07.4.3:** миграции только `postgres`; явные минимальные GRANT; post-migration ACL/RLS/secdef verify (`final075_acl_failclosed.sql`); global+schema default ACL; не трогать `supabase_admin` defaults без обоснования. Подробности: `FINAL0743-REPORT.md`.
 
-**Checkpoint 07.5:** `0133212`. Исходный T075 invoice retest **PASS** N000009. Canonical `T000001` lookup **PASS**. KZ Tea invoice **FAIL** (looksLikeInvoice); fix локально, push next. Σ on_hand **522**. T000001 still in transit. Не CLOSED PASS. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote.
+**Checkpoint 07.5:** `b63a52f` + TransfersPanel history reload pending. KZ **N000010** PASS. T000001 received, T000002 shortage closed. Σ ~520. Purchases/WAC/Excel/mobile/concurrency ещё. Не CLOSED PASS. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote.
 
 ---
 
