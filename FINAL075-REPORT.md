@@ -201,17 +201,17 @@ Post-REVOKE: manager inner **403**; admin inner **403**; wraps живы. Staff `
 | B4-ai-t075-fix | SKU/city `T075-*` не transfer; lookup только bare/status/verbs; `T000005`/`Прими T5`/`Прими T075`/`T000010-дан` живы; one-line `T075-Oil 1 шт` — line item | Regression: `check-assistant-transfer-manage`, `check-assistant-transfers`, `check-assistant-invoice-daily` **PASS** locally | **FIX** pending Preview retest |
 | B4-ai-t075-retest | Тот же исходный текст на Preview → карточка продажи Oil×1 cash TEST Seller / T075-A / 3200 | **PASS** 16:26: черновик верный. Confirm → **N000009** 16:27. Склад Oil -1 (история 16:27:39). | **PASS** |
 | B4-ai-t000001 | `Статус T000001` lookup после фикса | T000001 T075-A→T075-B, в пути Ginger×10 | **PASS** |
-| B4-ai-kz-tea | KZ `Қолма-қол` + `T075-Tea 1 дана` → sale draft | «Тауар T075-Tea не найден» (looksLikeInvoice не видел қолма/сатушы на однострочнике) | **FAIL** (сохранён); fix `paymentParse.looksLikeInvoice` + regression, ещё не на Preview |
+| B4-ai-kz-tea | KZ `Қолма-қол` + `T075-Tea 1 дана` → sale draft | 16:28 C000001: «Тауар T075-Tea не найден» | **FAIL** (сохранён) |
+| B4-ai-kz-tea-retest | After `f2e08ba` looksLikeInvoice | C000002 16:33: черновик Tea×1 / 800 / Наличные, но продавец/город пустые (`сатушы`/`қала` без двоеточия) | **FAIL** (сохранён). Confirm **не** жали. Fix `labeledInvoiceSeller/City` в дереве |
+| B5-xfer-recv | UI receive T000001 Ginger×10 | Статус **Получено** 16:31:15 TEST Admin, получено 10, в пути 0. История карточки «Событий нет» (наблюдение) | **PASS** receive |
 
 Тестовые данные исходного RU invoice **не** менялись.
 
 ## Checkpoint возобновления
 
-- Commit parser: `0133212`. Ветка `preview/final-07.5`.
-- Не запушено: `looksLikeInvoice` KZ (`қолма`/`сатушы`/`detectPayment`) + test в `check-assistant-invoice-daily.ts`.
-- Заказы: … N000009 Oil cash AI. Остатки Σ **522** (opening 527 − net 5 продаж +1 отмена Ginger). Tea reserved **5**. Honey reserved **2** (наблюдение).
-- T000001 в пути Ginger 10 A→B **не** принимали.
-- Далее: push KZ fix → retest KZ без смены текста; UI перемещения/приёмка; закупки/WAC; тарифы/выплаты; расходы; Excel; mobile; concurrency; ACL batch; TS/build; Preview smoke.
+- HEAD will be KZ seller/city label fix after this commit. Parser `0133212`. looksLikeInvoice `f2e08ba`. T000001 **получено**.
+- Заказы: N000009 Oil cash AI. Σ on_hand **522** до receive (receive не меняет Σ). Tea reserved **5**. Honey reserved **2**.
+- Далее: Preview READY → повтор **того же** KZ текста, Confirm только если TEST Seller / T075-A / Tea×1 / 800. Затем закупки/WAC, тарифы, расходы, Excel, mobile, concurrency, ACL, TS/build.
 - **Не** CLOSED PASS. **Не** 07.6. **Не** Production.
 
 ## Следующие шаги (07.5, не 07.6)

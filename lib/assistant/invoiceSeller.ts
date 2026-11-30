@@ -1,5 +1,10 @@
 import { nameKey } from '@/lib/assistant/nameFold';
-import { invoiceHeaderSellerName, sellerFromOrderPhrase, unwrapSellerPhrase } from '@/lib/assistant/invoiceLines';
+import {
+  invoiceHeaderSellerName,
+  labeledInvoiceSeller,
+  sellerFromOrderPhrase,
+  unwrapSellerPhrase,
+} from '@/lib/assistant/invoiceLines';
 import {
   isBareContactLabel,
   isContactOrPhoneLine,
@@ -65,7 +70,8 @@ export function invoiceSellerNameQueries(text: string, parsedSellerName: string)
   add(sellerFromOrderPhrase(text) || '');
   add(splitInvoiceLayout(text).sellerLine || '');
   add(invoiceHeaderSellerName(text) || '');
-  const sellerLine = String(text || '').match(/(?:продавец|сатушы)\s*[:\-–]\s*([^\n]+)/i);
+  add(labeledInvoiceSeller(text) || '');
+  const sellerLine = String(text || '').match(/(?:продавец|сатушы)\s*[:\-–]?\s+([^\n]+)/i);
   if (sellerLine) add(sellerLine[1]);
   return out;
 }

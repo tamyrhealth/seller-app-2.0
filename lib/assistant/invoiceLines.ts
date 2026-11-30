@@ -260,8 +260,30 @@ export function retainInvoiceItemsWithQtyEvidence(
   return (items || []).filter((item) => invoiceItemHasQtyEvidence(item.name, text));
 }
 
+/** Inline `продавец X город Y` / `сатушы X қала Y` without requiring a colon. */
+export function labeledInvoiceSeller(text: string): string | null {
+  const m = /(?:продавец|сатушы)\s*[:\-–：]?\s+(.+?)(?=\s+(?:город|қала)(?:\s|[.,:;]|$)|[.,;]|$)/iu.exec(
+    String(text || '')
+  );
+  if (!m) return null;
+  const name = m[1].replace(/\s+/g, ' ').trim();
+  if (!name || name.split(' ').length > 4) return null;
+  return name.slice(0, 80);
+}
+
+export function labeledInvoiceCity(text: string): string | null {
+  const m = /(?:город|қала)\s*[:\-–：]?\s+([A-Za-zА-Яа-яЁё0-9][\w.-]{0,40})/iu.exec(String(text || ''));
+  if (!m) return null;
+  return m[1].replace(/[.,;]+$/g, '').trim() || null;
+}
+
 /** Last header token that is a known KZ city, e.g. «Нурлан Караганда». */
 export function peelInvoiceHeaderCity(text: string): { city: string; sellerHint: string | null } {
+  const labeledCity = labeledInvoiceCity(text);
+  const labeledSeller = labeledInvoiceSeller(text);
+  if (labeledCity || labeledSeller) {
+    return { city: labeledCity || '', sellerHint: labeledSeller };
+  }
   const layout = splitInvoiceLayout(text);
   const line = String(layout.sellerLine || invoiceBodyLines(text)[0] || '').trim();
   const words = line.match(/[а-яёәғқңөұүһіa-z]{2,}/gi) || [];

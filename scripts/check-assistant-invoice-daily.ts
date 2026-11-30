@@ -8,8 +8,11 @@ import {
   hasInvoiceDraftSignals,
   invoiceHeaderSellerName,
   isIncompleteInvoiceWithoutItems,
+  labeledInvoiceCity,
+  labeledInvoiceSeller,
   looksLikeStockQuestion,
   mergeParsedInvoiceItems,
+  peelInvoiceHeaderCity,
   isInvoiceCustomerLine,
   itemLooksLikeLabeledCustomer,
   parseInvoiceItemLine,
@@ -98,6 +101,12 @@ if (!looksLikeInvoice(t075Kz)) fail('KZ қолма-қол invoice with T075-Tea 
 if (!parseInvoiceItemLines(t075Kz).some((row) => row.qty === 1 && /tea/i.test(row.name))) {
   fail('T075-Tea 1 дана must parse as a line item');
 }
+if (labeledInvoiceSeller(t075Kz) !== 'TEST Seller') fail('KZ сатушы TEST Seller without colon');
+if (labeledInvoiceCity(t075Kz) !== 'T075-A') fail('KZ қала T075-A without colon');
+if (peelInvoiceHeaderCity(t075Kz).sellerHint !== 'TEST Seller') fail('peel KZ seller');
+if (peelInvoiceHeaderCity(t075Kz).city !== 'T075-A') fail('peel KZ city');
+if (labeledInvoiceSeller(t075Invoice) !== 'TEST Seller') fail('RU продавец TEST Seller without colon');
+if (labeledInvoiceCity(t075Invoice) !== 'T075-A') fail('RU город T075-A without colon');
 
 const payWords: Array<[string, string | null, string | boolean]> = [
   ['Төленген', null, 'paid'],
