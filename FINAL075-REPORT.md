@@ -1,6 +1,6 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-Checkpoint 04.12.2026 (FINAL-07.5 CLOSED PASS leftovers). Git `preview/final-07.5` **`4da6886`** (этот документ закоммитится поверх). TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM` (target preview). Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**.
+Checkpoint 04.12.2026 (FINAL-07.5 CLOSED PASS leftovers). Git `preview/final-07.5` **`031a8cb`**. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM` (target preview). Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**.
 
 **Вердикт:** FINAL-07.5 **CLOSED PASS** (hosted leftovers 04.12: seller 390 JWT, hosted snapshot RPC, Preview TEST bind + server service_role/OpenAI). Независимый аудит перед FINAL-07.6 обязателен. Merge / Promote / unlock **запрещены**.
 
@@ -534,7 +534,7 @@ tsc `--noEmit` PASS. `next build` PASS. Static: admin-finance, grant-allowlist, 
 
 | Поле | Факт |
 |---|---|
-| Commit (до docs CLOSED) | `4da6886bc7e761505586b7772a9bb1ca8012e27d` |
+| Commit | `031a8cb0e8dcc6f28b1c50dea0389294e0a2ab52` |
 | Branch | `preview/final-07.5` (не master) |
 | Vercel id | `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM` |
 | URL | `https://seller-app-2-0-ih9hltpow-tamyrhealths-projects.vercel.app` |

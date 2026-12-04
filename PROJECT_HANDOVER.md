@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **CLOSED PASS**. Git `preview/final-07.5` (см. checkpoint ниже). Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM`. TEST WAC **active**. Lock Production **включён**. Не 07.6. Не Promote. Независимый аудит обязателен.
+**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **CLOSED PASS**. Git `preview/final-07.5` **`031a8cb`**. Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM`. TEST WAC **active**. Lock Production **включён**. Не 07.6. Не Promote. Независимый аудит обязателен.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 

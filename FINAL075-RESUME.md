@@ -1,6 +1,6 @@
 # FINAL-07.5 — Resume 04.12.2026 (CLOSED PASS)
 
-**Вердикт:** FINAL-07.5 **CLOSED PASS**. Git `preview/final-07.5`. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Preview alias Standard Protection **вкл.** Production / master / lock / 07.6 / Promote **не** трогать. Независимый аудит перед 07.6 обязателен.
+**Вердикт:** FINAL-07.5 **CLOSED PASS**. Git `preview/final-07.5` **`031a8cb`**. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Preview alias Standard Protection **вкл.** Production / master / lock / 07.6 / Promote **не** трогать. Независимый аудит перед 07.6 обязателен.
 
 Hosted leftovers 04.12 (новые тесты, не Phase ops):
 
