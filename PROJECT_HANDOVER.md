@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **CLOSEOUT PASS** (не полный CLOSED PASS). Git `preview/final-07.5` **`67eda0b`**. Preview READY `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB`. TEST WAC **active**. Lock Production **включён**. Не 07.6. Не Promote.
+**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **CLOSED PASS**. Git `preview/final-07.5` (см. checkpoint ниже). Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM`. TEST WAC **active**. Lock Production **включён**. Не 07.6. Не Promote. Независимый аудит обязателен.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -336,7 +336,7 @@ Staff: `SEED_TEST_STAFF_DONE`. Profile API admin **200**, manager/seller **403**
 
 **Правила после 07.4.3:** миграции только `postgres`; явные минимальные GRANT; post-migration ACL/RLS/secdef verify (`final075_acl_failclosed.sql`); global+schema default ACL; не трогать `supabase_admin` defaults без обоснования. Подробности: `FINAL0743-REPORT.md`.
 
-**Checkpoint 07.5 (04.12.2026 closeout):** Hosted `HOSTED_W5_COGS_CLOSEOUT_PASS`. Ginger 167/130240 unit 779.880240; last W5 COGS 779.26 / unit 779.259259; commissions 180 per last W5, 400 aggregate canceled. DEFINER lot trigger. Не повторять Phase ops. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote. Независимый аудит обязателен.
+**Checkpoint 07.5 (04.12.2026 CLOSED PASS):** Hosted `HOSTED_W5_COGS_CLOSEOUT_PASS` + leftovers PASS. Ginger 167/130240 unit 779.880240; last W5 COGS 779.26 / unit 779.259259; commissions 180 per last W5, 400 aggregate canceled. DEFINER lot trigger. Seller 390 JWT PASS. Hosted snapshot RPC admin 779.26 / deny seller+manager+anon / hidden column 403. Preview client+anon = TEST `vgfsbmmcsphmuweklvby`; service_role/OpenAI via `/api/assistant/chat` 200 `draftId=null` on `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM`; Protection 302 SSO. Не повторять Phase ops. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote. Независимый аудит обязателен.
 
 ---
 

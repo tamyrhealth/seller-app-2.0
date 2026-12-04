@@ -1,8 +1,8 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-Checkpoint 04.12.2026 (closeout). Git `preview/final-07.5` **`67eda0b`**. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Preview **READY** `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB` (target preview, alias `seller-app-2-0-git-preview-final-075-…`). Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**.
+Checkpoint 04.12.2026 (FINAL-07.5 CLOSED PASS leftovers). Git `preview/final-07.5` **`4da6886`** (этот документ закоммитится поверх). TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Preview alias READY `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM` (target preview). Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**.
 
-**Вердикт:** FINAL-07.5 **CLOSEOUT PASS** (hosted WAC + Preview READY). Полный **CLOSED PASS не ставится**: seller 390 JWT остаток; hosted admin JWT snapshot 779.26 после runner fix не повторяли Phase ops; Preview env values в этом круге не декодировались заново (07.4.3 prior). Независимый аудит обязателен.
+**Вердикт:** FINAL-07.5 **CLOSED PASS** (hosted leftovers 04.12: seller 390 JWT, hosted snapshot RPC, Preview TEST bind + server service_role/OpenAI). Независимый аудит перед FINAL-07.6 обязателен. Merge / Promote / unlock **запрещены**.
 
 ## Сводка
 
@@ -497,10 +497,10 @@ Production / master / lock / Protection / домен / FINAL-07.6 не трог�
 | Hosted WAC opening+activation | PASS | later path; WAC **active** |
 | Hosted lots JWT COMMIT after DEFINER | PASS | `HOSTED_WAC_LOT_DEFERRED_FIX_PASS` |
 | Hosted W5 COGS SQL closeout | PASS | `HOSTED_W5_COGS_CLOSEOUT_PASS` |
-| Hosted admin JWT snapshot RPC **после** runner fix, точное 779.26 | **не повтор ops** | SQL closeout доказал 779.26; JWT путь — local gate |
+| Hosted admin JWT snapshot RPC, заказ `84531da5`, 779.26 | **PASS** | admin JWT `admin_order_item_cost_snapshots` 200 item `609b788f` `cost_price_snapshot=779.259259` → `round(.,2)=779.26` (без Phase ops). Hidden `select=cost_price_snapshot` **403** `42501`. seller/manager **400** `Only admin can read product cost`. anon **401** function denied |
 | Local JWT snapshot RPC admin allow / seller+manager+anon deny | PASS | `LOCAL_SNAPSHOT_RPC_GATE_PASS` |
 | Future prod lot migrations + lock refuse | PASS | `WAC_FUTURE_MIG_LOCAL_REHEARSE_PASS` (local postgres isolate) |
-| Seller 390 JWT | **остаток** | ранее: admin 390 PASS; seller JWT 390 **не** закрыт как PASS |
+| Seller 390 JWT | **PASS** | `seller.test@example.test` viewport 390: `/seller` `/new-order` `/orders` `/preorders` `/debts` `/inventory` `/balance` `/goods` — `scrollWidth=390` overflow false. `/admin` `/admin/users` `/manager` → `/seller`. Чужие `orders` `[]`. profiles только self. RPC cost deny |
 | Parallel Confirm hosted | PASS ранее | не повторяли |
 | November P&L UI 9800 | PASS на тот период | не смешивать с Dec WAC 400/0 |
 | BLOCKED / SKIP / WAIT | **не PASS** | — |
@@ -513,7 +513,7 @@ last W5 `84531da5`: Ginger tariff 180. W10 Soap 40 + prev W5 180 + last W5 180 =
 
 - RLS/FORCE RLS ledger; lots **без** SELECT authenticated (`LEDGER_PRIVS_INSPECT_OK` hosted).
 - Deferred trigger DEFINER; authenticated EXECUTE leak закрыт.
-- `cost_price_snapshot` column hidden; admin RPC DEFINER + Only admin; local JWT deny seller/manager/anon.
+- `cost_price_snapshot` column hidden; admin RPC DEFINER + Only admin; **hosted** JWT deny seller/manager/anon (плюс local gate).
 - Future mig `20261204180000` / `190000`: refuse `_final073b2_maintenance`; REVOKE lots from API; internal `wac_lot_*` no EXECUTE authenticated. **Не** applied to Production.
 - AI chat: no SQL tool; confirm click-only; `final06-security FAIL=0`.
 - TEST/PROD isolation: scripts refuse prod ref. Lock table dropped after local NEG.
@@ -526,24 +526,31 @@ tsc `--noEmit` PASS. `next build` PASS. Static: admin-finance, grant-allowlist, 
 
 ### Remaining risks (audit before 07.6)
 
-- Hosted JWT snapshot RPC 779.26 после runner fix не гоняли повторным Phase ops.
-- Seller mobile 390 с JWT продавца.
 - Future lot migrations **не** на Production; apply только после независимого аудита и 07.6 process.
+- CLI `vercel env pull` / `env run` **не** отдаёт Preview Secret values (`[SENSITIVE]`). Принадлежность service_role JWT `ref` с CLI **не** декодируется. Работоспособность доказана серверными `/api/assistant/chat` на текущем Preview (не значениями ключей).
 - Независимый аудит обязателен. Merge/Promote/unlock **запрещены**.
 
 ### Git / Preview (этот круг)
 
 | Поле | Факт |
 |---|---|
-| Commit | `67eda0bdf63720b868ab52ccab980c6ee9eb1098` |
+| Commit (до docs CLOSED) | `4da6886bc7e761505586b7772a9bb1ca8012e27d` |
 | Branch | `preview/final-07.5` (не master) |
-| Vercel id | `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB` |
-| URL | `https://seller-app-2-0-740ho7ek7-tamyrhealths-projects.vercel.app` |
+| Vercel id | `dpl_DsgfwGJ3VvwmL469pEAofygXSqNM` |
+| URL | `https://seller-app-2-0-ih9hltpow-tamyrhealths-projects.vercel.app` |
 | Alias | `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app` |
-| target / status | preview / **READY** (~1m build) |
-| Smoke | `/` и `/auth/sign-in` → **302** `vercel.com/sso-api` (Standard Protection **сохранена**) |
+| target / status | preview / **READY** |
+| Smoke | alias `/` → **302** `vercel.com/sso-api` (Standard Protection **сохранена**, `curl -sI` 04.12) |
 | Promote / Production deploy | нет |
-| tsc / next build | PASS локально |
-| Secret scan staged | только demo JWT `.sig` в refuse-тесте; `.env*` / tmp / dumps не в commit |
+| tsc / next build | PASS на closeout SHA `67eda0b` (этот круг — docs only, gates не требовались) |
+| Secret scan staged | `.env*` / tmp / dumps не в commit |
 
-Preview TEST binding: в 07.4.3 URL+anon JWT = `vgfsbmmcsphmuweklvby`. В этом круге `env pull` **не** делали (секреты). Service_role/OpenAI values по-прежнему не читать в чат.
+### Preview env (этот круг, без печати секретов)
+
+- Client bundle текущего alias: только `https://vgfsbmmcsphmuweklvby.supabase.co`; prod ref chunks=0; `service_role` / `OPENAI_API_KEY` не в client.
+- `vercel env pull` Preview: URL+anon JWT `ref=vgfsbmmcsphmuweklvby` `role=anon`; `SUPABASE_SERVICE_ROLE_KEY` и `OPENAI_API_KEY` = `[SENSITIVE]` (CLI не отдаёт Secret). Файл pull удалён.
+- `vercel env ls` Preview: оба Secret **Hidden**, created **4d ago** (не менялись в этом круге). Env не редактировали.
+- Server user-client: `GET /api/assistant/orders/catalog` admin JWT **200** города T075-A/B/C; `POST /api/assistant/chat` несуществующий UUID **404** `not_found` (не 401/503 config).
+- service_role runtime: skip-OpenAI turn `content=да` на C000001 → **200** `ok` `draftId=null` (иначе 503 `missing_service_role`).
+- OpenAI runtime: turn «Назови только список городов, без заказа.» → **200** `ok` `draftId=null` (не 503 `missing_openai_key`; не продажа).
+- 07.4.3 prior: service_role JWT payload **не** был декодирован — не выдаём как новый decode.
