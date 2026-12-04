@@ -106,6 +106,9 @@ if (!rollback.includes('GRANT INSERT (%s)')) fail('rollback restores column INSE
 if (debts.includes(".update(")) fail('seller debts must not table-update orders');
 if (debts.includes("rpc('mark_debt_paid'")) fail('seller debts must use complete_seller_debt_pay only');
 if (!debts.includes("rpc('complete_seller_debt_pay'")) fail('seller debts must call complete_seller_debt_pay');
+if (!debts.includes('recordDebtPayment') && !debts.includes("rpc('record_debt_payment'")) {
+  fail('seller debts must call record_debt_payment for partial receipts');
+}
 if (!adminOrders.includes("rpc('mark_debt_paid'")) fail('admin orders keep mark_debt_paid');
 
 function walkTs(dir: string, acc: string[] = []): string[] {

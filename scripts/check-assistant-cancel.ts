@@ -128,6 +128,8 @@ if (!ui.includes('AssistantCancelCard')) fail('cancel card in chats');
 if (!ui.includes('/api/assistant/orders/void')) fail('UI confirms via void route');
 if (!ui.includes('assistant-live-cancel')) fail('exclusive cancel click');
 if (!ui.includes('messageId')) fail('void must receive preview message id');
+if (!voidRoute.includes('cardMeta.preview.order_id')) fail('void must cancel stored preview order, not client body.orderId');
+if (/const orderId = typeof body.orderId/.test(voidRoute)) fail('cancel target must not come from client orderId');
 if (!ui.includes("action: 'dismiss'")) fail('dismiss must persist via API');
 if (!ui.includes('resolveCancelCardState')) fail('cards must use stored + live cancel state');
 if (!ui.includes("source === 'assistant_cancel'")) fail('follow-up cancel messages must lock old cards');

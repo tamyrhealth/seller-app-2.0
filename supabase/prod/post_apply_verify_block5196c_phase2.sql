@@ -44,6 +44,16 @@ FROM (
   UNION ALL SELECT 'confirm_order.body_present',
     CASE WHEN to_regprocedure('public.confirm_order__session_body(jsonb)') IS NOT NULL THEN 'present' ELSE 'absent' END,
     'present'
+  UNION ALL SELECT 'confirm_order.body_authenticated_execute',
+    CASE WHEN to_regprocedure('public.confirm_order__session_body(jsonb)') IS NULL THEN 'absent'
+         WHEN has_function_privilege('authenticated', to_regprocedure('public.confirm_order__session_body(jsonb)'), 'EXECUTE')
+           THEN 'true' ELSE 'false' END,
+    'false'
+  UNION ALL SELECT 'confirm_order.body_anon_execute',
+    CASE WHEN to_regprocedure('public.confirm_order__session_body(jsonb)') IS NULL THEN 'absent'
+         WHEN has_function_privilege('anon', to_regprocedure('public.confirm_order__session_body(jsonb)'), 'EXECUTE')
+           THEN 'true' ELSE 'false' END,
+    'false'
   UNION ALL SELECT 'confirm_order.body_unrewritten',
     CASE WHEN to_regprocedure('public.confirm_order__session_body(jsonb)') IS NULL THEN 'absent'
          WHEN pg_get_functiondef(to_regprocedure('public.confirm_order__session_body(jsonb)'))

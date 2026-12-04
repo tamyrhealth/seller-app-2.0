@@ -1,6 +1,6 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-База Preview `7e3b487` (поверх `2871e16`). TEST `vgfsbmmcsphmuweklvby`. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. **CLOSED PASS не объявлять.**
+Checkpoint 04.12.2026 (closeout). Git `preview/final-07.5`. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted closeout **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. CLOSED PASS — только после commit/push, Vercel READY и Preview smoke в этом отчёте.
 
 ## Сводка
 
@@ -368,10 +368,163 @@ Expense create logistics 500 T075-A `T075-opex-logistics-500` → после see
 
 Глобальный `pg_default_acl` для postgres на iso **пустой**. Schema-level REVOKE FROM PUBLIC **не** снимает acldefault PUBLIC. Глобальный ALTER FOR ROLE postgres без IN SCHEMA затронет все схемы — **не применяли**. Минимум: `REVOKE ALL FROM PUBLIC` в каждой миграции (`check-final075-migration-fn-revoke`). Event trigger только iso, **не** hosted.
 
-## Hosted TEST — нужно разрешение / вход
+## Resume 04.12.2026
 
-1. Применить на TEST (без wipe) `supabase/run_final075_setup_wac_pnl_commission.sql`. WAC activation на текущей синтетике с drift qty **по-прежнему BLOCK**; для hosted WAC acceptance нужен отдельный проект / новый cutover — **запрашиваю разрешение**.
-2. Вход TEST Seller для IDOR + mobile 390 (`/seller/new-order`, `/seller/orders`). Сейчас сессия admin.
+Git: ветка `preview/final-07.5`, HEAD **b97f991**, совпадает с origin. Грязное дерево сохранено (не reset/clean/mass add). Docker: local supabase + LAN auth/rest ops/e2e/setup **Up**; `supabase_vector_seller-app-20` Restarting (не блокер 07.5).
+
+### Hosted P&L UI (повтор, Preview TEST Admin, период «Прошлый месяц» = ноябрь 2026)
+
+После отметки «Расходы за период введены полностью»:
+
+| KPI | UI |
+|---|---|
+| Выручка | 27550 |
+| COGS | 14250 |
+| Валовая прибыль | 13300 |
+| Начисленные комиссии | 3360 |
+| Сторнированные комиссии | 360 |
+| Чистые комиссии | 3000 |
+| Opex | 500 |
+| Оценочная чистая прибыль | **9800** |
+| Неклассифицированные корректировки | 0 |
+| SETUP opening excluded | 1500 |
+| Обязательства продавцам | 4500 |
+| Признанных продаж | 9 |
+
+Арифметика: 27550−14250=13300; 13300−3000−500=9800. 4500 = 1500 opening + 3000 net commission. Сегодня (04.12) выручка 0 — продажи ноября.
+
+Классификация в **рабочем дереве** (ещё не в b97f991): `seller_ledger_is_setup_opening_row` = `operation_id` ∈ `opening_seller_drafts.applied_operation_id` (черновики после `admin_activate_operations` не удаляются). Комментарий `opening_balance` / `T075 opening seller` **сам** не исключает строку. Клиентские негативы `check-admin-finance.ts`: `withOpeningSetup`, `openingPlusLiveAdj`, `spoofOpeningComment` — **PASS**. `NET_BLOCKING_WARNINGS` содержит `seller_adjustments_unclassified`, не `seller_opening_balance_excluded`.
+
+Hosted SQL: патч 30.11 применён (UI уже исключает 1500). Tighten «только drafts» в working tree vs HEAD — **не** повторно apply, пока verify не покажет `opening_row_comment_or_drafts`. Read-only: `scripts/final075-verify-setup-wac-pnl-commission.ps1`. Hosted live adjustment **не** постили.
+
+### Hosted WAC (OPEN)
+
+Локальный **WAC_ISO_LOCAL_PASS** на `seller_app_final075_wac_iso` без DELETE ledger. Hosted TEST: `preparing`, qty drift vs SETUP ledger, `opening_applied_at` NULL. Не wipe, не force activate, не менять Preview env, не создавать платный проект.
+
+Варианты (нужно решение владельца):
+
+| ID | Действие | Риск | Стоимость | Время |
+|---|---|---|---|---|
+| W1 | Оставить TEST как есть; hosted WAC OPEN; доказательство staff path = iso PASS | Нулевой для данных. 07.5 без CLOSED PASS | 0 | 0 |
+| W2 | Только `pg_dump` TEST в локальный файл (не restore поверх TEST) | Чтение; пароль; секрет в dump | 0 (локальный диск) | 15–40 мин |
+| W3 | После W2 восстановить dump на **новой локальной** БД и прогнать WAC iso-подобно | Не трогает hosted. Не = hosted acceptance | 0 | 1–2 ч |
+| W4 | Третий hosted Supabase project + чистый SETUP→WAC | Обычно **платный** (Free: TEST+PROD заняты) | платный план | часы + биллинг |
+| W5 | Wipe/reset TEST / restore поверх / force WAC / смена Preview env | Запрещено без отдельного разрешения | — | — |
+
+Владелец выбрал **W2**. Read-only verify 04.12: `opening-row helper still classifies by comment`. Разрешён минимальный TEST patch (только `seller_ledger_is_setup_opening_row` → drafts-only). Полный `run_final075_setup_wac_pnl_commission.sql` **не** применять повторно.
+
+W2 dump: `vgfsbmmcsphmuweklvby_20261204-123113.dump` bytes=1320593 SHA256=`C02860BAC363F609A3328809BA4495FE0307BCB3EC0F2CCC4B40BCCC6BC88A97` (повторно сверен). TOC: dumped **from 17.12**, **by pg_dump 17.11**. Local docker/server/pg_restore/psql = **17.11**.
+
+Первопричина `pg_attver`: не mismatch 18 vs 17 клиентов. Hosted 17.12 пишет `ALTER COLUMN … SET (pg_attver=…) ` (515 statements, catalog option форка). Vanilla local 17.11 параметр не знает. Первая попытка restore ещё упала на PowerShell, съевшем кавычки `"uuid-ossp"`.
+
+Повторно dump **не** снимали. Restore: только `seller_app_final075_w2_restore`; TOC filter TABLE/SEQUENCE/DEFAULT/DATA public; снять **только** `pg_attver`; `ON_ERROR_STOP=1`. Остальные ошибки не глотать. Сверка `13|13|14|528.000|17|preparing` = hosted `ops_before`. **W2_RESTORE_LOCAL_OK**.
+
+Post-patch dump SHA256 `FD94917A97EBC6106709740F562793F95EB8DD8D1062F76F27E1F0E113EBF66A` сверен. Local restore `seller_app_final075_post_patch_restore`: DATA+303 FUNCTION OK, helper drafts-only, ops совпали. Не clone: `auth.uid()` блокирует RLS; `--no-acl` даёт ложный EXECUTE. Не rollback hosted.
+
+`check-seller-commission-accrual`: причина — отсутствие стоп-фразы в `apply_block5174.md`. Фразу вернули, бизнес-SQL не ослабляли. PASS + foundation PASS.
+
+Hosted patch **применён**: `OPENING_ROW_DRAFTS_ONLY_PATCH_DONE`, `ops_before=ops_after=13|13|14|528.000|17|preparing`, `WAC_ACTIVATION_NOT_RUN`, `GRANT_CLOSE_SQL_VERIFY_PASS`. Негативы в той же транзакции: comment-only `opening_balance` не классифицируется; draft `applied_operation_id` классифицируется.
+
+Preview после patch (ноябрь, expenses complete): те же KPI **9800**, SETUP 1500 excluded, unclassified 0.
+
+Локальный W2 table recon (pre-patch data, ops совпали): on_hand 528, reserved 7, transfers 2 (received + variance), orders 11 confirmed / 2 canceled, ledger accrual 3360 / reversal −360 / adj 1500, expense 500, payments 17 rows. Открытых долгов 0. All-time payments 42550 ≠ период UI cash-in 36550.
+
+Исходники: `supabase/migrations/20261130180000_final075_setup_wac_pnl_commission.sql` и `run_*.sql` — drafts-only, как на TEST. HEAD b97f991 ещё без tighten (uncommitted). Mass add не делали.
+
+План hosted WAC: `FINAL075-HOSTED-WAC-CLEAN-REHEARSAL.md` + `FINAL075-HOSTED-WAC-ACCEPTANCE.md`.
+
+**FINAL075-HOSTED-WAC-CLEAN-REHEARSAL (04.12, после post-patch):** выбран re-init того же TEST без платного проекта. Локальная репетиция на `seller_app_final075_cleanup_rehearse` (не ops/e2e/iso): `CLEANUP_REHEARSE_WIPE_OK`, fail-closed GUC ROLLBACK, `OPS_DATA_RESTORE_OK`. Полный hosted restore dump/ACL/RLS **не доказан**. Откат wipe = ops TABLE DATA из post-patch dump. Hosted wipe **не выполнен**. `supabase/prod/wac_activation.sql` на TEST не применим (`current_database()=postgres`). Hosted activate: `run_final075_wac_activation_hosted.sql` после opening apply. **CLOSED PASS нет.**
+
+### Независимые гейты 04.12
+
+- `npx tsx scripts/check-admin-finance.ts` PASS
+- `scripts/check-final075-migration-fn-revoke.ts` PASS (REVOKE + drafts-only helper)
+- `node node_modules/typescript/bin/tsc --noEmit` PASS
+- `node node_modules/typescript/bin/tsc --noEmit` PASS; `next build` PASS 04.12 повторно (exit 0). `check-admin-finance` / migration-revoke / grant-allowlist / finance-seller-pnl / finance-expenses / assert-active-auth-session PASS. `check-seller-commission-accrual` static `FAIL apply blocked` — старый гарнитур apply-текста, не 07.5 patch.
+- Seller IDOR / 390 / commissions / parallel Confirm / cancel — приняты ранее, не повторялись
+- Секреты в SQL патче: только имена ролей `service_role` в REVOKE, ключей нет
+- Commit/push **не** делались в этом resume (tighten SQL uncommitted)
+
+## Hosted TEST — нужно участие
+
+1. Read-only verify+recon TEST (скрытый пароль), **без** apply:
+```
+cd "$HOME\OneDrive\Рабочий стол\seller-app-2.0"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\final075-verify-setup-wac-pnl-commission.ps1 -Confirm VERIFY-SETUP-WAC-PNL-COMMISSION-VGFSBMMCSPHMUWEKLVBY
+```
+Если `opening_row_kind=opening_row_drafts_only` — **не** apply. Если `opening_row_comment_or_drafts` — отдельное разрешение на apply tighten.
+2. Решение по WAC: W1 / W2 / другое. Не W4/W5 без явного разрешения.
 3. CLOSED PASS **не** объявлять.
 
 Production / master / lock / Protection / домен / FINAL-07.6 не трогались.
+
+## FINAL CLOSEOUT 04.12 (hosted WAC closeout)
+
+### Hosted W5 COGS closeout
+
+Пользователь: `W5_COGS_VERIFY_PASS` + `LEDGER_PRIVS_INSPECT_OK` + `HOSTED_W5_COGS_CLOSEOUT_PASS`. Evidence: `tmp/final075-hosted-w5-cogs-closeout-pass-evidence.json` (gitignored). Phase ops / cleanup / SETUP / opening / activation **не** повторялись.
+
+Якоря (SQL, postgres TEST, не JWT): snapshot **779.26**; sale/restore unit **779.259259**; live WAC **779.880240**; Ginger **167 / 130240**; Soap **107 / 16050**; last W5 commission **180 / −180 / 0**; aggregate трёх отмен **400 / −400 / 0**; freight `f873cb3e` live; dup voided; diagnostic lot `a71c1296` received.
+
+### Первоначальные FAIL (сохранены) → класс → fix → retest
+
+| Evidence | Класс | Причина | Fix | Retest |
+|---|---|---|---|---|
+| Phase ops W3/W6 `permission denied for table purchase_lots` | **приложение** | deferred `wac_lot_balance_protect` INVOKER SELECT lots at COMMIT as `authenticated` | DEFINER + `row_security=off`; REVOKE EXECUTE API roles; no table GRANT | `HOSTED_WAC_LOT_DEFERRED_FIX_PASS` |
+| `tmp/final075-phase-ops-w5-cogs-fail-evidence.json` `cogs=NaN line={}` | **verifier / runner** | select несуществующих `unit_cost/cogs` колонок; snapshot скрыт | public cols + `admin_order_item_cost_snapshots` | SQL closeout snapshot 779.26; JWT numeric RPC **не** повторяли Phase ops |
+| `tmp/final075-w5-cogs-restore-unit-fail-evidence.json` 779.259259 vs 779.26 | **verifier** | 6dp unit vs 2dp snapshot | restore unit = sale unit 6dp; `round(unit,2)=snapshot` | hosted closeout PASS |
+| `tmp/final075-w5-cogs-raise-42601-evidence.json` | **verifier** | RAISE placeholders ≠ args | named `%` + arity checker | local 42601 NEG + hosted PASS |
+| `tmp/final075-w5-cogs-commission-scope-fail-evidence.json` 180 vs expected 400 | **verifier** | PnL aggregate 400 на per-order scope | split 180 vs 400; знаки без `abs()` | hosted closeout PASS; local rehearse hosted-like fixture |
+| Local `W5_CLOSEOUT_LOCAL_REHEARSE_PASS` до split | **тестовое окружение** | bootstrap сеял accrual 400 на один заказ | bootstrap = diag+lots+3 cancels+W8+freight+opening adj | `W5_CLOSEOUT_LOCAL_REHEARSE_PASS` повтор |
+
+### Acceptance matrix (обязательные)
+
+| ID | Статус | Доказательство |
+|---|---|---|
+| B0 isolation Preview≠PROD | PASS | 07.4.3 env split |
+| A1–A7 roles | PASS | hosted UI/JWT 07.5 |
+| B1 catalog/tariffs | PASS | первичный GRANT FAIL сохранён; retest PASS |
+| B2 SETUP + activate + cutover | PASS | UI + staff cutover lock |
+| B3 cash/kaspi/debt/preorder/cancel | PASS | N000004–008 |
+| B4 AI RU/KZ | PASS | KZ primary FAIL сохранён; retest `b63a52f` N000010 |
+| B5 transfers + shortage + history paint | PASS | T000001/T000002; paint FAIL `2871e16` → PASS `7e3b487` |
+| Seller IDOR | PASS | чужие orders/inventory `[]` |
+| Excel vs stats | PASS | 27550 / 9 orders |
+| GRANT_CLOSE / internals | PASS | hosted SQL |
+| Local WAC iso staff path | PASS | `WAC_ISO_LOCAL_PASS` (не hosted) |
+| Hosted WAC opening+activation | PASS | later path; WAC **active** |
+| Hosted lots JWT COMMIT after DEFINER | PASS | `HOSTED_WAC_LOT_DEFERRED_FIX_PASS` |
+| Hosted W5 COGS SQL closeout | PASS | `HOSTED_W5_COGS_CLOSEOUT_PASS` |
+| Hosted admin JWT snapshot RPC **после** runner fix, точное 779.26 | **не повтор ops** | SQL closeout доказал 779.26; JWT путь — local gate |
+| Local JWT snapshot RPC admin allow / seller+manager+anon deny | PASS | `LOCAL_SNAPSHOT_RPC_GATE_PASS` |
+| Future prod lot migrations + lock refuse | PASS | `WAC_FUTURE_MIG_LOCAL_REHEARSE_PASS` (local postgres isolate) |
+| Seller 390 JWT | **остаток** | ранее: admin 390 PASS; seller JWT 390 **не** закрыт как PASS |
+| Parallel Confirm hosted | PASS ранее | не повторяли |
+| November P&L UI 9800 | PASS на тот период | не смешивать с Dec WAC 400/0 |
+| BLOCKED / SKIP / WAIT | **не PASS** | — |
+
+### Финансовая сверка (Dec WAC leftovers)
+
+last W5 `84531da5`: Ginger tariff 180. W10 Soap 40 + prev W5 180 + last W5 180 = **400 / −400 / 0**. Opening adj **1500** вне PnL commissions. Live confirmed **0**.
+
+### Security gate (этот круг)
+
+- RLS/FORCE RLS ledger; lots **без** SELECT authenticated (`LEDGER_PRIVS_INSPECT_OK` hosted).
+- Deferred trigger DEFINER; authenticated EXECUTE leak закрыт.
+- `cost_price_snapshot` column hidden; admin RPC DEFINER + Only admin; local JWT deny seller/manager/anon.
+- Future mig `20261204180000` / `190000`: refuse `_final073b2_maintenance`; REVOKE lots from API; internal `wac_lot_*` no EXECUTE authenticated. **Не** applied to Production.
+- AI chat: no SQL tool; confirm click-only; `final06-security FAIL=0`.
+- TEST/PROD isolation: scripts refuse prod ref. Lock table dropped after local NEG.
+
+### Regression (local, без hosted ops)
+
+tsc `--noEmit` PASS. `next build` PASS. Static: admin-finance, grant-allowlist, order-cost-snapshot, auth-session, parser, idempotency, commission foundation/accrual, product-costs, wac-opening/stock-guard/finance/purchase-lots, preorder reserve, assistant draft. W5 closeout local rehearse PASS. Snapshot RPC local PASS. Future mig lock PASS.
+
+Не повторяли hosted Phase ops.
+
+### Remaining risks (audit before 07.6)
+
+- Hosted JWT snapshot RPC 779.26 после runner fix не гоняли повторным Phase ops.
+- Seller mobile 390 с JWT продавца.
+- Future lot migrations **не** на Production; apply только после независимого аудита и 07.6 process.
+- Независимый аудит обязателен. Merge/Promote/unlock **запрещены**.

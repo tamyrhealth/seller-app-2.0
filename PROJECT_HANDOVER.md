@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-11-30. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **IN PROGRESS** на hosted TEST `vgfsbmmcsphmuweklvby` / Preview `preview/final-07.5`. B0–B3 PASS. B4 AI: первичный FAIL `T075`→`T000075` (сохранён); parser fix в дереве, повтор исходного текста после Preview READY. Отчёт: `FINAL075-REPORT.md`. Lock Production **включён**.
+**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 hosted WAC closeout **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Git `preview/final-07.5`. TEST `vgfsbmmcsphmuweklvby`: WAC **active**. CLOSED PASS этапа — только после Preview READY/smoke в `FINAL075-REPORT.md`. Lock Production **включён**. Не 07.6.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 
@@ -336,7 +336,7 @@ Staff: `SEED_TEST_STAFF_DONE`. Profile API admin **200**, manager/seller **403**
 
 **Правила после 07.4.3:** миграции только `postgres`; явные минимальные GRANT; post-migration ACL/RLS/secdef verify (`final075_acl_failclosed.sql`); global+schema default ACL; не трогать `supabase_admin` defaults без обоснования. Подробности: `FINAL0743-REPORT.md`.
 
-**Checkpoint 07.5:** `b63a52f` + TransfersPanel history reload pending. KZ **N000010** PASS. T000001 received, T000002 shortage closed. Σ ~520. Purchases/WAC/Excel/mobile/concurrency ещё. Не CLOSED PASS. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote.
+**Checkpoint 07.5 (04.12.2026 closeout):** Hosted `HOSTED_W5_COGS_CLOSEOUT_PASS`. Ginger 167/130240 unit 779.880240; last W5 COGS 779.26 / unit 779.259259; commissions 180 per last W5, 400 aggregate canceled. DEFINER lot trigger. Не повторять Phase ops. **FINAL-07.6 не начинать.** Не пушить `master`. Не Promote. Независимый аудит обязателен.
 
 ---
 

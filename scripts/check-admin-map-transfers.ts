@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { buildAdminForecast } from '../lib/adminForecast';
 import {
+  buildAdminMapClosedTransfers,
   buildAdminMapTransfers,
   isActiveMapTransfer,
   mapTransferLineRemaining,
@@ -246,16 +247,23 @@ if (!local.intraCity || local.missingCoords) fail('intra-city flags');
 if (local.documentCount !== 2) fail(`local count ${local.documentCount}`);
 const localNums = local.documents.map((d) => d.transferNumber).sort().join(',');
 if (localNums !== 'T00008,T00009') fail(`local docs ${localNums}`);
+if (!local.documents.some((d) => d.fromWarehouseName === 'SKLAD' && d.toWarehouseName === 'Алматы-Офис')) {
+  fail('SKLAD → Алматы-Офис is an Almaty local transfer');
+}
 if (local.documents.some((d) => d.fromWarehouseName === d.toWarehouseName)) fail('local keeps distinct warehouses');
-if (local.from.geoId !== 'almaty' || local.to.geoId !== 'almaty') fail('SKLAD maps to Almaty');
+if (local.from.geoId !== 'almaty' || local.to.geoId !== 'almaty') fail('intra-city Almaty endpoints');
 if (local.from.lat !== local.to.lat) fail('same-city coords');
 
 const unknown = report.unknown[0];
-if (!unknown || unknown.documentCount !== 1 || unknown.documents[0].id !== 't10') fail('unknown city group');
+if (!unknown || unknown.documentCount !== 1) fail('unknown city group');
+const unknownIds = unknown.documents.map((d) => d.id).sort().join(',');
+if (unknownIds !== 't10') fail(`unknown docs ${unknownIds}`);
+if (unknown.documents.some((d) => d.fromWarehouseName === 'SKLAD')) fail('SKLAD Almaty transfers must not stay unknown');
 if (unknown.hasLine || !unknown.missingCoords || unknown.intraCity) fail('unknown must not draw a line');
 if (unknown.from.lat != null || unknown.to.lng != null) fail('must not invent coords for unknown');
-if (unknown.documents[0].remaining !== 5) fail('unknown remaining');
-if (unknown.documents[0].fromWarehouseName !== 'Склад Запад 12') fail('unknown warehouse name kept');
+const west = unknown.documents.find((d) => d.id === 't10');
+if (!west || west.remaining !== 5) fail('unknown remaining');
+if (west.fromWarehouseName !== 'Склад Запад 12') fail('unknown warehouse name kept');
 
 if (report.groups.some((g) => g.documents.some((d) => ['t3', 't4', 't5', 't6'].includes(d.id)))) {
   fail('closed transfers leaked onto the map');
@@ -367,6 +375,21 @@ if (shown.routes.length !== report.routes.length || shown.activeCount !== report
   fail('complete load must keep transfer overlay');
 }
 if (!page.includes('mapTransfersForDisplay')) fail('page must hide unreliable transfer overlay');
+
+const closed = buildAdminMapClosedTransfers({
+  transfers: [ordinary, received, cancelled, shortageClosed, remainingZero, skladLocal],
+  warehouses,
+  products,
+});
+if (closed.groups.some((g) => g.documents.some((d) => d.id === 't1'))) fail('active docs must not enter closed overlay');
+const closedIds = closed.groups.flatMap((g) => g.documents.map((d) => d.id)).sort().join(',');
+if (closedIds !== 't3,t4,t5,t6') fail(`closed ids ${closedIds}`);
+if (closed.activeCount !== 0) fail('closed overlay activeCount must stay 0');
+const skladClosed = closed.unknown.flatMap((g) => g.documents).find((d) => d.fromWarehouseName === 'SKLAD');
+if (skladClosed) fail('SKLAD in_transit remaining must not be treated as closed');
+if (!map.includes("overlayMode === 'active'") || !map.includes('map.schematicRoute')) {
+  fail('completed overlay must not use active trucks; schematic label required');
+}
 
 console.log('admin-map-transfers checks ok');
 console.log(

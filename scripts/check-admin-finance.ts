@@ -1204,6 +1204,47 @@ if (!withOpeningSetup.warnings.includes('seller_opening_balance_excluded')) {
 if (withOpeningSetup.sellerOpeningSetupSigned !== 1500) fail('opening setup amount visible');
 if (withOpeningSetup.sellerLiability !== 2500) fail('opening setup stays in seller liability');
 
+const openingPlusLiveAdj = report({
+  orders: [paid],
+  expensesInputComplete: true,
+  sellerPnl: sellerPnl({
+    commissionAccrued: 1000,
+    sellerCompensationNet: 1000,
+    openingSetupSigned: 1500,
+    openingSetupCount: 1,
+    adjustmentsSigned: 80,
+    adjustmentsCount: 1,
+    liabilityBalanceEnd: 2580,
+  }),
+});
+if (openingPlusLiveAdj.estimatedNetProfit !== null) {
+  fail('live adjustment must still block exact net when SETUP opening is present');
+}
+if (!openingPlusLiveAdj.profitReviewRequired) fail('live adjustment still requires profit review');
+if (!openingPlusLiveAdj.warnings.includes('seller_adjustments_unclassified')) {
+  fail('live adjustment warning must remain');
+}
+if (openingPlusLiveAdj.sellerOpeningSetupSigned !== 1500) fail('SETUP opening still disclosed beside live adj');
+
+const spoofOpeningComment = report({
+  orders: [paid],
+  expensesInputComplete: true,
+  sellerPnl: sellerPnl({
+    commissionAccrued: 1000,
+    sellerCompensationNet: 1000,
+    adjustmentsSigned: 1500,
+    adjustmentsCount: 1,
+    openingSetupSigned: 0,
+    openingSetupCount: 0,
+  }),
+});
+if (spoofOpeningComment.estimatedNetProfit !== null) {
+  fail('adjustment without SETUP draft provenance must not be treated as opening');
+}
+if (!spoofOpeningComment.warnings.includes('seller_adjustments_unclassified')) {
+  fail('unprovenanced adjustment stays unclassified');
+}
+
 const mismatch = report({
   orders: [paid],
   expensesInputComplete: true,

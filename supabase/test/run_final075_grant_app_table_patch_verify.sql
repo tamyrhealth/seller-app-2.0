@@ -68,8 +68,13 @@ BEGIN
   IF has_function_privilege('anon', 'public.admin_begin_setup()', 'EXECUTE') THEN
     RAISE EXCEPTION 'anon EXECUTE admin_begin_setup';
   END IF;
-  IF NOT has_function_privilege('authenticated', 'public.get_user_role()', 'EXECUTE') THEN
-    RAISE EXCEPTION 'get_user_role EXECUTE missing after PUBLIC revoke';
+  IF NOT has_function_privilege('authenticated', 'public.get_user_role()', 'EXECUTE')
+     OR NOT has_function_privilege(
+          'authenticated',
+          'public.admin_seller_tariff_plan_upsert(uuid, text, text, boolean)',
+          'EXECUTE'
+        ) THEN
+    RAISE EXCEPTION 'required authenticated EXECUTE missing (get_user_role or plan_upsert)';
   END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.routine_privileges

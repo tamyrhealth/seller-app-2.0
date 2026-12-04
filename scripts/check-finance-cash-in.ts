@@ -81,6 +81,14 @@ if (!isVerifiedDebtCollectionInRange(paidDebt, range)) fail('paid debt is a date
 if (isConfirmedInRange(openPreorder, range)) fail('open preorder is not revenue');
 if (isVerifiedDebtCollectionInRange(openPreorder, range)) fail('open preorder is not cash in');
 
+const prepaidLedger = buildCashInReport(
+  [{ ...openPreorder, id: 'pre-paid' }],
+  range,
+  [{ order_id: 'pre-paid', paid_at: '2026-11-08T06:05:00.000Z', amount: 3000, method: 'kaspi', kind: 'receipt' }]
+);
+if (prepaidLedger.cashIn !== 3000) fail(`prepaid pending preorder is Cash In, got ${prepaidLedger.cashIn}`);
+if (isConfirmedInRange(openPreorder, range)) fail('prepaid pending still not revenue');
+
 if (!isConfirmedInRange(fulfilledPreorder, range)) fail('fulfilled preorder is revenue on fulfilled_at');
 if (isVerifiedDebtCollectionInRange(fulfilledPreorder, range)) {
   fail('fulfillment date is not a payment date');
@@ -91,12 +99,41 @@ if (isConfirmedInRange(canceled, range) || isVerifiedDebtCollectionInRange(cance
 }
 
 const cashIn = buildCashInReport([cash, unpaidDebt, paidDebt, openPreorder, fulfilledPreorder, canceled], range);
-if (cashIn.quality !== 'incomplete' || cashIn.inflowsIncomplete !== true) fail('full Cash In must stay incomplete');
+if (cashIn.quality !== 'incomplete' || cashIn.inflowsIncomplete !== true) fail('without ledger Cash In stays incomplete');
+if (cashIn.cashIn !== 0) fail('do not invent cash from confirm');
 if (cashIn.verifiedDebtCollections !== 8000 || cashIn.verifiedDebtCollectionCount !== 1) {
   fail(`only paid debt is verified collection, got ${cashIn.verifiedDebtCollections}/${cashIn.verifiedDebtCollectionCount}`);
 }
 if (!cashIn.reasons.includes('no_payment_ledger')) fail('must explain missing payment ledger');
 if (!cashIn.reasons.includes('cash_confirm_is_not_a_receipt')) fail('must not treat confirm as receipt');
+
+const withLedger = buildCashInReport(
+  [
+    { ...cash, id: 'c1' },
+    { ...unpaidDebt, id: 'd1' },
+    { ...paidDebt, id: 'd2' },
+  ],
+  range,
+  [
+    { order_id: 'c1', paid_at: '2026-11-08T06:05:00.000Z', amount: 5000, method: 'kaspi' },
+    { order_id: 'd2', paid_at: '2026-11-08T12:00:00.000Z', amount: 3000, method: 'kaspi' },
+    { order_id: 'd2', paid_at: '2026-11-08T18:00:00.000Z', amount: 5000, method: 'cash' },
+  ]
+);
+if (withLedger.quality !== 'ledger') fail('ledger payments make Cash In complete for posted rows');
+if (withLedger.cashIn !== 13000) fail(`ledger cash ${withLedger.cashIn}`);
+if (withLedger.verifiedDebtCollections !== 0) fail('do not double-count debt total when payments exist');
+if (withLedger.receivables !== 8000) fail('unpaid debt remains receivable');
+
+const partialLedger = buildCashInReport(
+  [{ ...unpaidDebt, id: 'd-partial' }],
+  range,
+  [{ order_id: 'd-partial', paid_at: '2026-11-08T10:00:00.000Z', amount: 3000, method: 'cash', kind: 'receipt' }]
+);
+if (partialLedger.cashIn !== 3000) fail('partial receipt is Cash In');
+if (partialLedger.receivables !== 5000) fail('partial receipt reduces receivables only');
+if (partialLedger.verifiedDebtCollections !== 0) fail('partial receipt is not recognized revenue');
+if (isConfirmedInRange({ ...unpaidDebt, id: 'd-partial' }, range)) fail('partial unpaid debt stays unrecognized');
 
 const laterDebt = { ...paidDebt, debt_paid_at: '2026-11-10T12:00:00.000Z' };
 if (sumVerifiedDebtCollectionsInRange([laterDebt], range).amount !== 0) fail('collection uses debt_paid_at, not created_at');
@@ -129,11 +166,12 @@ if (accounting.includes('buildCashInReport')) fail('cash-in must not rewrite acc
 
 const cashLib = read('lib/financeCashIn.ts');
 if (cashLib.includes('isOrderPaid')) fail('do not treat isOrderPaid as Cash In');
-if (!cashLib.includes('inflowsIncomplete: true')) fail('must refuse full Cash In');
+if (!cashLib.includes("quality !== 'ledger'")) fail('incomplete flag follows ledger quality');
 
 const page = read('app/admin/finance/page.tsx');
-if (!page.includes('finance.cashInIncomplete')) fail('UI must say inflows are incomplete');
+if (!page.includes('finance.cashInIncomplete')) fail('UI must keep incomplete copy for unposted confirms');
 if (!page.includes('buildCashInReport')) fail('finance page must use cash-in helper');
+if (!page.includes('order_payments')) fail('finance page must read payment ledger');
 if (!page.includes('finance.profitAndCash')) fail('profit vs cash section');
 if (!page.includes('Protected role="admin"')) fail('admin-only');
 if (page.includes("rpc('confirm_order'")) fail('must not call confirm_order');

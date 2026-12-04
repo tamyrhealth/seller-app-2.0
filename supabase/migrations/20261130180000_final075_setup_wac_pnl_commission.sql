@@ -16,6 +16,26 @@ $$;
 REVOKE ALL ON FUNCTION public.seller_ledger_is_setup_opening_comment(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.seller_ledger_is_setup_opening_comment(text) TO postgres;
 
+CREATE OR REPLACE FUNCTION public.seller_ledger_is_setup_opening_row(p_comment text, p_operation_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  -- Provenance is applied SETUP draft operation_id, not free-text comment.
+  -- Comment opening_balance alone must not hide a live adjustment.
+  -- Applied opening_seller_drafts rows are kept after admin_activate_operations.
+  SELECT p_operation_id IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.opening_seller_drafts d
+       WHERE d.applied_operation_id = p_operation_id
+     );
+$$;
+
+REVOKE ALL ON FUNCTION public.seller_ledger_is_setup_opening_row(text, uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.seller_ledger_is_setup_opening_row(text, uuid) TO postgres;
+
 -- SETUP writes physical qty only. Cost ledger is WAC opening.
 CREATE OR REPLACE FUNCTION public.admin_opening_stock_upsert(
   p_city_id uuid,
@@ -250,22 +270,40 @@ SET row_security = off
 AS $$
 DECLARE
   v_row public.seller_ledger%ROWTYPE;
+  v_op uuid;
 BEGIN
   IF p_order_id IS NULL OR p_order_item_id IS NULL OR p_seller_id IS NULL OR p_product_id IS NULL THEN
     RAISE EXCEPTION 'Invalid seller commission accrual payload';
   END IF;
   PERFORM pg_advisory_xact_lock(51730401, hashtext(p_order_id::text));
-  v_row := public.seller_ledger_post_accrual_internal(
-    public.seller_commission_operation_id('accrual', p_order_item_id),
-    p_seller_id,
-    p_order_id,
-    p_order_item_id,
-    p_product_id,
-    p_qty,
-    COALESCE(p_at, now()),
-    p_actor_id
-  );
-  IF NOT COALESCE(v_row.missing_rate, true) THEN
+  v_op := public.seller_commission_operation_id('accrual', p_order_item_id);
+  SELECT * INTO v_row
+  FROM public.seller_ledger
+  WHERE operation_id = v_op
+     OR (order_item_id = p_order_item_id AND entry_type = 'accrual')
+  LIMIT 1;
+  IF v_row.id IS NULL THEN
+    BEGIN
+      v_row := public.seller_ledger_post_accrual_internal(
+        v_op,
+        p_seller_id,
+        p_order_id,
+        p_order_item_id,
+        p_product_id,
+        p_qty,
+        COALESCE(p_at, now()),
+        p_actor_id
+      );
+    EXCEPTION
+      WHEN unique_violation THEN
+        SELECT * INTO v_row
+        FROM public.seller_ledger
+        WHERE operation_id = v_op
+           OR (order_item_id = p_order_item_id AND entry_type = 'accrual')
+        LIMIT 1;
+    END;
+  END IF;
+  IF v_row.id IS NOT NULL AND NOT COALESCE(v_row.missing_rate, true) THEN
     UPDATE public.order_items
        SET historical_commission_snapshot = v_row.amount
      WHERE id = p_order_item_id
@@ -332,6 +370,77 @@ $$;
 
 REVOKE ALL ON FUNCTION public.seller_commission_order_items_ai() FROM PUBLIC, anon, authenticated;
 
+CREATE OR REPLACE FUNCTION public.admin_seller_accrual_retry_item(p_order_item_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+SET row_security = off
+AS $$
+DECLARE
+  v_uid uuid;
+  v_item record;
+  v_existing public.seller_ledger%ROWTYPE;
+  v_at timestamptz;
+BEGIN
+  v_uid := public.seller_commission_require_active_admin();
+  IF p_order_item_id IS NULL THEN
+    RAISE EXCEPTION 'Order item is required';
+  END IF;
+
+  SELECT oi.id, oi.order_id, oi.product_id, oi.qty, COALESCE(oi.is_gift, false) AS is_gift,
+         o.seller_id, o.status, COALESCE(o.is_preorder, false) AS is_preorder,
+         o.preorder_status, o.created_at, o.sold_at, o.fulfilled_at
+    INTO v_item
+  FROM public.order_items oi
+  JOIN public.orders o ON o.id = oi.order_id
+  WHERE oi.id = p_order_item_id;
+  IF v_item.id IS NULL THEN
+    RAISE EXCEPTION 'Order item not found';
+  END IF;
+  IF v_item.is_gift THEN
+    RAISE EXCEPTION 'Gift items are not accrued';
+  END IF;
+  IF v_item.status IN ('canceled', 'cancelled') THEN
+    RAISE EXCEPTION 'Canceled orders are not accrued';
+  END IF;
+
+  SELECT * INTO v_existing
+  FROM public.seller_ledger
+  WHERE order_item_id = p_order_item_id
+    AND entry_type = 'accrual';
+  IF FOUND THEN
+    IF v_existing.missing_rate THEN
+      RAISE EXCEPTION 'Historical missing_rate snapshot is immutable';
+    END IF;
+    UPDATE public.order_items
+       SET historical_commission_snapshot = v_existing.amount
+     WHERE id = p_order_item_id
+       AND historical_commission_snapshot IS NULL;
+    RETURN public.seller_ledger_to_json(v_existing);
+  END IF;
+
+  v_at := COALESCE(v_item.sold_at, v_item.created_at, now());
+  PERFORM public.seller_commission_accrue_item_internal(
+    v_item.order_id,
+    v_item.id,
+    v_item.seller_id,
+    v_item.product_id,
+    v_item.qty,
+    v_at,
+    v_uid
+  );
+  SELECT * INTO v_existing
+  FROM public.seller_ledger
+  WHERE order_item_id = p_order_item_id
+    AND entry_type = 'accrual';
+  RETURN public.seller_ledger_to_json(v_existing);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_seller_accrual_retry_item(uuid) FROM PUBLIC, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.admin_seller_accrual_retry_item(uuid) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.admin_finance_seller_pnl(p_from date, p_to date)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -396,10 +505,10 @@ BEGIN
     COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'accrual' AND NOT COALESCE(l.missing_rate, false)), 0)::numeric(12,2),
     COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'reversal'), 0)::numeric(12,2),
     COALESCE(COUNT(*) FILTER (WHERE l.entry_type = 'accrual' AND l.missing_rate), 0)::integer,
-    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_comment(l.comment)), 0)::numeric(12,2),
-    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_comment(l.comment) AND l.amount > 0), 0)::numeric(12,2),
-    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_comment(l.comment) AND l.amount < 0), 0)::numeric(12,2),
-    COALESCE(COUNT(*) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_comment(l.comment)), 0)::integer,
+    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id)), 0)::numeric(12,2),
+    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id) AND l.amount > 0), 0)::numeric(12,2),
+    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id) AND l.amount < 0), 0)::numeric(12,2),
+    COALESCE(COUNT(*) FILTER (WHERE l.entry_type = 'adjustment' AND NOT public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id)), 0)::integer,
     COALESCE(-SUM(l.amount) FILTER (WHERE l.entry_type = 'cash_payout'), 0)::numeric(12,2),
     COALESCE(-SUM(l.amount) FILTER (WHERE l.entry_type = 'cash_advance'), 0)::numeric(12,2),
     COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type IN ('goods_issue', 'goods_reversal')), 0)::numeric(12,2)
@@ -419,8 +528,8 @@ BEGIN
     AND public.seller_ledger_recognized_at(l) < v_to_excl;
 
   SELECT
-    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND public.seller_ledger_is_setup_opening_comment(l.comment)), 0)::numeric(12,2),
-    COALESCE(COUNT(*) FILTER (WHERE l.entry_type = 'adjustment' AND public.seller_ledger_is_setup_opening_comment(l.comment)), 0)::integer
+    COALESCE(SUM(l.amount) FILTER (WHERE l.entry_type = 'adjustment' AND public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id)), 0)::numeric(12,2),
+    COALESCE(COUNT(*) FILTER (WHERE l.entry_type = 'adjustment' AND public.seller_ledger_is_setup_opening_row(l.comment, l.operation_id)), 0)::integer
     INTO v_open_signed, v_open_count
   FROM public.seller_ledger l
   WHERE public.seller_ledger_recognized_at(l) >= v_from

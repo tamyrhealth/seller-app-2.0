@@ -38,7 +38,12 @@ BEGIN
      OR NOT has_table_privilege('authenticated', 'public.inventory', 'SELECT')
      OR NOT has_column_privilege('authenticated', 'public.products', 'name', 'SELECT')
      OR NOT has_column_privilege('authenticated', 'public.order_items', 'qty', 'SELECT')
-     OR NOT has_function_privilege('authenticated', 'public.get_user_role()', 'EXECUTE') THEN
+     OR NOT has_function_privilege('authenticated', 'public.get_user_role()', 'EXECUTE')
+     OR NOT has_function_privilege(
+          'authenticated',
+          'public.admin_seller_tariff_plan_upsert(uuid, text, text, boolean)',
+          'EXECUTE'
+        ) THEN
     RAISE EXCEPTION 'required authenticated SELECT/EXECUTE missing';
   END IF;
 
@@ -64,6 +69,14 @@ BEGIN
      OR has_table_privilege('anon', 'public.orders', 'SELECT')
      OR has_function_privilege('anon', 'public.admin_begin_setup()', 'EXECUTE') THEN
     RAISE EXCEPTION 'anon leak';
+  END IF;
+
+  IF to_regprocedure('public.apply_order_cancel_report(uuid, text)') IS NOT NULL
+     AND (
+       has_function_privilege('authenticated', 'public.apply_order_cancel_report(uuid, text)', 'EXECUTE')
+       OR has_function_privilege('anon', 'public.apply_order_cancel_report(uuid, text)', 'EXECUTE')
+     ) THEN
+    RAISE EXCEPTION 'apply_order_cancel_report EXECUTE leaked to API roles';
   END IF;
 
   IF EXISTS (

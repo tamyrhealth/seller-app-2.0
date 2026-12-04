@@ -88,6 +88,17 @@ const unpaid: ForecastOrder = {
 };
 if (getAccountingDate(unpaid) != null) fail('unpaid debt is not revenue');
 if (getPhysicalDemandAt(unpaid) == null) fail('unpaid debt is physical demand');
+const backdatedDemand: ForecastOrder = {
+  id: 'o-sold-at',
+  city_id: 'c1',
+  created_at: '2026-11-14T08:24:00.000Z',
+  sold_at: '2026-10-15T07:00:00.000Z',
+  status: 'confirmed',
+  order_items: [item('p1', 1)],
+};
+if (getPhysicalDemandAt(backdatedDemand)?.toISOString() !== new Date('2026-10-15T07:00:00.000Z').toISOString()) {
+  fail('physical demand uses sold_at, not created_at');
+}
 if (report([unpaid]).cityRows[0].qty30 !== 3) fail('unpaid debt counted once');
 
 const paid: ForecastOrder = {

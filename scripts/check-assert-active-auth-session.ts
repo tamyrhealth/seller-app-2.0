@@ -93,17 +93,26 @@ if (!stubs.includes('CREATE TABLE IF NOT EXISTS auth.sessions')) fail('auth.sess
 if (!stubs.includes('CREATE OR REPLACE FUNCTION public.confirm_order')) fail('confirm_order stub');
 
 const pre = read('supabase/prod/pre_apply_inspect_block5196a.sql');
+const pre2 = read('supabase/prod/pre_apply_inspect_block5196c_phase2.sql');
 const post1 = read('supabase/prod/post_apply_verify_block5196c_phase1.sql');
 const post2 = read('supabase/prod/post_apply_verify_block5196c_phase2.sql');
 const apply = read('supabase/prod/apply_block5196b.md');
 const rollback = read('supabase/prod/rollback_block5196a.sql');
+const rollback2 = read('supabase/prod/rollback_block5196c_phase2.sql');
 const preBare = pre.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''");
+const pre2Bare = pre2.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''");
 const post1Bare = post1.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''");
 const post2Bare = post2.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''");
 if (/^\s*(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/im.test(preBare)) fail('preflight SELECT-only');
+if (/^\s*(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/im.test(pre2Bare)) fail('phase2 preflight SELECT-only');
 if (/^\s*(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/im.test(post1Bare)) fail('phase1 postflight SELECT-only');
 if (/^\s*(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/im.test(post2Bare)) fail('phase2 postflight SELECT-only');
 if (!pre.includes('confirm_order.present')) fail('preflight confirm_order');
+if (pre2.includes('claim.absent')) fail('phase2 preflight must expect claim present');
+if (!pre2.includes('claim.present')) fail('phase2 preflight claim');
+if (!pre2.includes('confirm_order.unwrapped')) fail('phase2 preflight unwrapped');
+if (!pre2.includes('target.confirm_order')) fail('phase2 preflight wrap signatures');
+if (pre2Bare.includes("::regprocedure")) fail('phase2 preflight must not cast missing funcs');
 if (post1Bare.includes("::regprocedure")) fail('phase1 postflight must not cast missing funcs');
 if (post2Bare.includes("::regprocedure")) fail('phase2 postflight must not cast missing funcs');
 if (!post1.includes('confirm_order.unwrapped')) fail('phase1 expects unwrapped confirm_order');
@@ -111,9 +120,12 @@ if (!post1.includes("sessions.authenticated_insert")) fail('phase1 insert check'
 if (!post1.includes("'true'")) fail('phase1 keeps old-client insert');
 if (!post2.includes('confirm_order.wrapped')) fail('phase2 wrapped');
 if (!post2.includes('confirm_order.body_present')) fail('phase2 body');
+if (!post2.includes('confirm_order.body_authenticated_execute')) fail('phase2 body execute');
 if (!post2.includes('is_active_admin.unwrapped')) fail('phase2 select helper');
+if (!apply.includes('pre_apply_inspect_block5196c_phase2.sql')) fail('apply phase2 preflight');
 if (!apply.includes('post_apply_verify_block5196c_phase1.sql')) fail('apply phase1 postflight');
 if (!apply.includes('post_apply_verify_block5196c_phase2.sql')) fail('apply phase2 postflight');
+if (!apply.includes('rollback_block5196c_phase2.sql')) fail('apply phase2-only rollback');
 if (!apply.includes('Не запускать этот SQL на Production')) fail('apply blocked');
 if (!apply.includes('run_assert_active_auth_session.sql')) fail('apply phase1 runner');
 if (!apply.includes('run_assert_active_auth_session_enforce.sql')) fail('apply phase2 runner');
@@ -126,9 +138,18 @@ if (!rollback.includes('REVOKE DELETE, TRUNCATE ON TABLE public.user_active_sess
   fail('rollback must not grant DELETE');
 }
 if (/DELETE\s+FROM\s+auth\.(sessions|refresh_tokens)/i.test(rollback)) fail('rollback must not delete auth.sessions');
+if (rollback2.includes('DROP FUNCTION IF EXISTS public.claim_active_auth_session()')) {
+  fail('phase2 rollback must keep claim');
+}
+if (!rollback2.includes('__session_body')) fail('phase2 rollback unwrap');
+if (!rollback2.includes('GRANT SELECT, INSERT, UPDATE ON TABLE public.user_active_sessions')) {
+  fail('phase2 rollback restores upsert');
+}
+if (/DELETE\s+FROM\s+auth\.(sessions|refresh_tokens)/i.test(rollback2)) fail('phase2 rollback must not delete auth.sessions');
 
 const client = read('lib/auth.tsx');
 if (!client.includes('claimActiveAuthSession')) fail('auth awaits claim');
+if (!client.includes('releaseActiveAuthSession')) fail('logout releases claimed session');
 if (!client.includes('revokeOtherAuthSessions')) fail('auth revokes others via API');
 if (client.includes('syncActiveSession')) fail('must not upsert device_id');
 if (!client.includes("claimed === 'allowed'")) fail('revoke others only after allowed claim');
@@ -190,6 +211,11 @@ async function main() {
       );
       if (insertAfter1 !== 't') fail('phase1 must keep old-client INSERT on sessions');
 
+      writeFileSync(join(dir, 'pre2.sql'), `${pre2}\n`, 'utf8');
+      const pre2Out = runPsqlFile(auditUri, join(dir, 'pre2.sql'));
+      if (/FAIL/i.test(pre2Out)) fail(`phase2 preflight after phase1 FAIL: ${pre2Out.slice(-1500)}`);
+      if (/ERROR|ОШИБКА/i.test(pre2Out)) fail(`phase2 preflight error: ${pre2Out.slice(-800)}`);
+
       writeFileSync(join(dir, 'post1.sql'), `${post1}\n`, 'utf8');
       const post1Out = runPsqlFile(auditUri, join(dir, 'post1.sql'));
       if (/FAIL/i.test(post1Out)) fail(`phase1 postflight FAIL: ${post1Out.slice(-1500)}`);
@@ -229,6 +255,20 @@ async function main() {
       writeFileSync(join(dir, 'tests.sql'), `BEGIN;\n${tests}\nROLLBACK;\n`, 'utf8');
       runPsqlFile(auditUri, join(dir, 'tests.sql'));
       testsRan = true;
+
+      writeFileSync(join(dir, 'rollback2.sql'), rollback2, 'utf8');
+      runPsqlFile(auditUri, join(dir, 'rollback2.sql'));
+      const claimAfterPhase2Rb = runPsqlC(
+        auditUri,
+        "SELECT CASE WHEN to_regprocedure('public.claim_active_auth_session()') IS NULL THEN 'absent' ELSE 'present' END;",
+      );
+      if (claimAfterPhase2Rb !== 'present') fail('phase2 rollback must keep claim');
+      const plainAfterPhase2Rb = runPsqlC(
+        auditUri,
+        "SELECT CASE WHEN pg_get_functiondef(to_regprocedure('public.confirm_order(jsonb)')) LIKE '%PERFORM public.assert_active_auth_session()%' THEN 'wrapped' ELSE 'plain' END;",
+      );
+      if (plainAfterPhase2Rb !== 'plain') fail('phase2 rollback must unwrap confirm_order');
+      runPsqlFile(auditUri, join(dir, 'phase2.sql'));
 
       writeFileSync(join(dir, 'rollback.sql'), rollback, 'utf8');
       runPsqlFile(auditUri, join(dir, 'rollback.sql'));

@@ -60,6 +60,28 @@ if (adminDashboardAvgCheck(dash.todayRevenue, dash.todayOrders) !== 7500) fail('
 if (adminDashboardAvgCheck(0, 0) !== 0) fail('avg check with zero orders must be 0');
 if (dash.cityRevenues.length !== 2) fail('cities with sales KPI');
 
+const preDash = buildTodaySalesDashboard({
+  orders: [
+    {
+      id: 'pre',
+      seller_id: 's1',
+      total_sum: 6000,
+      city_id: 'c1',
+      created_at: '2026-11-08T08:00:00.000Z',
+      status: 'confirmed',
+      payment_type: 'kaspi',
+      is_preorder: true,
+      preorder_status: 'pending',
+      order_items: [{ product_id: 'p3', qty: 1, product: { name: 'Шампунь', unit: 'pcs' } }],
+    },
+  ],
+  range,
+  sellerNames: new Map([['s1', 'Айжан']]),
+  cityNames: new Map([['c1', 'Алматы']]),
+  deletedSellerLabel: 'Удалённый продавец',
+});
+if (preDash.todayRevenue !== 6000 || preDash.todayOrders !== 1) fail('paid pending preorder is operational sales');
+
 const empty = buildTodaySalesDashboard({
   orders: [],
   range,
@@ -116,7 +138,8 @@ if (page.includes('lucide')) fail('no new icon library');
 const fromOrders = page.split(".from('orders')").length - 1;
 const fromProfiles = page.split(".from('profiles')").length - 1;
 const fromCities = page.split(".from('cities')").length - 1;
-if (fromOrders !== 3) fail(`expected 3 orders queries, got ${fromOrders}`);
+if (fromOrders !== 4) fail(`expected 4 orders queries, got ${fromOrders}`);
+if (!page.includes(".gte('sold_at'") || !page.includes('sold_at')) fail('dashboard must fetch sold_at window');
 if (fromProfiles !== 1) fail('profiles query must stay');
 if (fromCities !== 1) fail('cities query must stay');
 if (page.includes(".from('order_items')") || page.includes(".from('products')") || page.includes(".from('stock')")) {

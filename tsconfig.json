@@ -86,7 +86,9 @@
     ".next-final0721-build/types/**/*.ts",
     ".next-final0721-build/dev/types/**/*.ts",
     ".next-final074-audit/types/**/*.ts",
-    ".next-final074-audit/dev/types/**/*.ts"
+    ".next-final074-audit/dev/types/**/*.ts",
+    ".next-final0743/types/**/*.ts",
+    ".next-final0743/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

@@ -225,7 +225,7 @@ if (idem.includes('idempotency:v4')) fail('do not bump v4');
 const browse = read('components/OrderBrowse.tsx');
 if (!browse.includes('customer_name, customer_phone')) fail('browse must select customer columns');
 if (!browse.includes('orderCustomerDisplay')) fail('browse display helper');
-if (!browse.includes("'id, order_number, created_at, total_sum, status, payment_type, city_id, seller_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date'")) {
+if (!browse.includes("'id, order_number, created_at, sold_at, total_sum, status, payment_type, city_id, seller_id, is_preorder, preorder_status, is_debt, debt_status, pickup_date'")) {
   fail('order list select must not require new customer columns');
 }
 

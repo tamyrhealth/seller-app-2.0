@@ -4,6 +4,7 @@ import {
   buildAdminCustomers,
   filterCustomerRows,
   orderCustomerCanon,
+  reportFromCustomerSubset,
   sortCustomerRows,
   type CustomerOrder,
 } from '../lib/adminCustomers';
@@ -244,6 +245,30 @@ if (only90.length !== 1 || only90[0].phone !== '+77070000002') fail('inactive 90
 const search = filterCustomerRows(sameName.customers, { nameQuery: 'анар', phoneQuery: '707111', inactive: 'all' });
 if (search.length !== 1) fail('name+phone search');
 
+const anarPhone = filterCustomerRows(sameClient.customers, {
+  nameQuery: '',
+  phoneQuery: '77071234567',
+  inactive: 'all',
+});
+if (anarPhone.length !== 1) fail('search 77071234567');
+const anarKpi = reportFromCustomerSubset(sameClient, anarPhone);
+if (anarKpi.uniqueCustomers !== 1) fail(`filtered unique ${anarKpi.uniqueCustomers}`);
+if (anarKpi.periodIdentifiedRevenue !== 21000) fail(`filtered revenue ${anarKpi.periodIdentifiedRevenue}`);
+if (anarKpi.periodIdentifiedRecognizedCount !== 3) fail('filtered orders');
+if (anarKpi.averageCheck == null || Math.abs(anarKpi.averageCheck - 7000) > 0.01) fail('filtered avg');
+
+const eight = filterCustomerRows(sameClient.customers, { nameQuery: '', phoneQuery: '8 (707) 123-45-67', inactive: 'all' });
+if (eight.length !== 1) fail('normalize 8/spaces/parens');
+const plus = filterCustomerRows(sameClient.customers, { nameQuery: '', phoneQuery: '+7 707 123 45 67', inactive: 'all' });
+if (plus.length !== 1) fail('normalize +7');
+
+const emptySearch = reportFromCustomerSubset(
+  sameClient,
+  filterCustomerRows(sameClient.customers, { nameQuery: '', phoneQuery: '00000000000', inactive: 'all' })
+);
+if (emptySearch.uniqueCustomers !== 0 || emptySearch.periodIdentifiedRevenue !== 0) fail('empty search is zeros not global KPI');
+if (emptySearch.topByRevenue.length !== 0) fail('empty search rankings');
+
 const sorted = sortCustomerRows(sameName.customers, 'revenue');
 if (sorted[0].phone !== '+77072222222') fail('sort revenue');
 
@@ -324,6 +349,9 @@ if (!read('lib/fetchAdminStatsOrders.ts').includes('ORDER_STATS_MAX = 20000')) f
 if (!CUSTOMER_ORDER_SELECT.includes('customer_phone_canon')) fail('select canon');
 if (!CUSTOMER_ORDER_SELECT.includes('debt_customer_phone')) fail('select old debt phone');
 if (!CUSTOMER_ORDER_SELECT.includes('is_gift')) fail('select gifts');
+if (!CUSTOMER_ORDER_SELECT.includes('sold_at')) fail('select sold_at for purchase date');
+if (!CUSTOMER_ORDER_SELECT.includes('is_historical')) fail('select is_historical');
+if (!read('lib/adminCustomers.ts').includes('getEffectiveSaleAt')) fail('customer history uses effective sale');
 
 const fetchSrc = read('lib/fetchAdminCustomerOrders.ts');
 if (!fetchSrc.includes('ORDER_STATS_MAX')) fail('fetch uses 20k cap');
@@ -353,6 +381,8 @@ if (!page.includes('[refreshKey]')) fail('orders load must not depend on period 
 if (page.includes('console.log')) fail('page must not log');
 if (page.includes('/api/')) fail('no public customer API');
 if (!page.includes('customers.truncated') || !page.includes('customers.identifiedShare')) fail('coverage copy');
+if (!page.includes('reportFromCustomerSubset') || !page.includes('customers.tabDirectory')) fail('filtered KPI + directory tab');
+if (!page.includes('customers.colPeriodRevenue')) fail('period vs lifetime labels');
 if (!page.includes('formatInstantDmy') || !page.includes('whitespace-nowrap')) fail('readable table dates/amounts');
 if (!page.includes('role="dialog"') || !page.includes('max-h-[92dvh]')) fail('history must open in a viewport dialog');
 if (!page.includes('paymentCopy') || !page.includes("t('common.cash')")) fail('localized payment labels');

@@ -47,7 +47,7 @@ DECLARE
   names text[] := ARRAY[
     'claim_active_auth_session','check_active_auth_session','release_active_auth_session',
     'confirm_order','confirm_historical_order','confirm_missed_order',
-    'cancel_order','cancel_order_preview','admin_cancel_order','apply_order_cancel_report',
+    'cancel_order','cancel_order_preview','admin_cancel_order','cancel_order_report','admin_cancel_order_report',
     'admin_complete_canceled_order_refund','order_cancel_receipt_remaining',
     'mark_debt_paid','complete_seller_debt_pay','record_debt_payment','fulfill_preorder',
     'admin_order_payment_correct',
@@ -73,7 +73,7 @@ DECLARE
     'admin_purchase_lot_receive','admin_purchase_lot_preview','admin_purchase_lot_true_up',
     'admin_stats_seller_earnings','admin_historical_cost_preview',
     'admin_import_historical_transfer','admin_import_historical_expense',
-    'admin_seller_tariff_plans_list','admin_seller_tariff_rates_list','admin_seller_tariff_rate_set',
+    'admin_seller_tariff_plans_list','admin_seller_tariff_plan_upsert','admin_seller_tariff_rates_list','admin_seller_tariff_rate_set',
     'admin_seller_tariff_rate_insert_closed','admin_seller_tariff_assign_insert_closed',
     'admin_seller_tariff_assignments_list','admin_seller_tariff_assign',
     'admin_seller_rate_overrides_list','admin_seller_rate_override_set',

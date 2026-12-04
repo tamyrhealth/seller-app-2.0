@@ -69,6 +69,13 @@ if (/^\s*(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|DROP|CREATE)\b/im.test(verifyBare)
 }
 
 if (!parse.includes('json_schema')) fail('structured outputs required');
+if (!parse.includes('invoiceModelName')) fail('invoice parser must use a separate model setting');
+if (!parse.includes('recordInvoiceParseUsage')) fail('invoice parser must record local token usage');
+if (parse.includes('modelName()')) fail('invoice parser must not use the Q&A model helper');
+if (!runModel.includes('invoiceModelName')) fail('invoice model helper');
+if (!runModel.includes('generateAssistantReply') || !runModel.includes('model: modelName()')) {
+  fail('Q&A must stay on OPENAI_MODEL / gpt-4o-mini');
+}
 if (!parse.includes('maskTextForModel') && !parse.includes('stripIdentifiers')) fail('parse must mask before OpenAI');
 if (!runModel.includes('stripIdentifiers')) fail('Q&A history must mask phones');
 if (!handle.includes('looksLikeInvoice')) fail('invoice heuristic');
@@ -156,8 +163,16 @@ if (!card.includes('Сохранить изменения')) fail('save edits bu
 if (!card.includes('Цена не определена')) fail('undefined price label');
 if (!card.includes('Итого: не рассчитано')) fail('incomplete total label');
 if (!card.includes("window.confirm")) fail('cancel confirmation');
+if (!card.includes('Несохранённые изменения будут потеряны')) fail('unsaved editor close must warn');
+if (!card.includes('MobileFormSheet')) fail('mobile editor overlay');
 if (!card.includes('/api/assistant/orders/update')) fail('card saves via update API');
 if (!card.includes('disabled={busy || blocked')) fail('confirm blocked on errors');
+if (!card.includes('Имя клиента')) fail('draft editor must include customer name');
+if (!card.includes('Телефон клиента')) fail('draft editor must include customer phone');
+if (!card.includes('data-draft-phone')) fail('debt drafts must show an inline phone field on the card');
+if (!card.includes('saveInlinePhone')) fail('card phone field must persist without re-entering the invoice');
+if (!card.includes('draft.can_confirm && !debtPhoneLeft')) fail('confirm must re-enable after server can_confirm');
+if (!card.includes('bg-gray-400')) fail('confirm button must look inactive when blocked');
 if (!card.includes('sm:flex-row')) fail('responsive actions');
 if (ui.includes('cancelDraft(id, true)') || ui.includes('onFix=')) fail('Исправить must not cancel the draft');
 if (!ui.includes('onUpdated')) fail('reload after save');

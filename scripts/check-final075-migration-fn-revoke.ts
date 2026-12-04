@@ -41,6 +41,16 @@ for (const file of recent) {
 const mig = fs.readFileSync(path.join(migDir, '20261130180000_final075_setup_wac_pnl_commission.sql'), 'utf8');
 if (mig.includes('CREATE EVENT TRIGGER')) fail('must not ship hosted event trigger in this migration');
 if (!mig.includes('seller_ledger_is_setup_opening_comment')) fail('opening comment helper');
+if (!mig.includes('seller_ledger_is_setup_opening_row')) fail('opening row helper');
+if (!mig.includes('opening_seller_drafts')) fail('SETUP opening must use draft operation_id');
+const rowFn = mig.match(
+  /CREATE OR REPLACE FUNCTION public\.seller_ledger_is_setup_opening_row[\s\S]*?\$\$;/
+);
+if (!rowFn) fail('opening-row helper body');
+if (!rowFn[0].includes('opening_seller_drafts')) fail('opening-row helper must join drafts');
+if (rowFn[0].includes('seller_ledger_is_setup_opening_comment')) {
+  fail('opening-row helper must not classify by comment');
+}
 if (!mig.includes('opening adopted matching ledger') && !mig.includes('WAC ledger already has value')) {
   fail('apply must keep mismatch RAISE');
 }

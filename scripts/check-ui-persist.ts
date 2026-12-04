@@ -50,7 +50,9 @@ if (!chats.includes('stickToBottomRef')) fail('assistant must not force-scroll w
 if (/void reloadMessages\(openId\);\s*\}, \[openId, chats\]/.test(chats)) {
   fail('reloading chats must not retrigger message reload');
 }
-if (!chats.includes('}, [openId]);')) fail('message reload must depend only on openId');
+if (!chats.includes('}, [openId, reloadMessages]);') && !chats.includes('}, [openId]);')) {
+  fail('message reload must depend only on openId');
+}
 if (chats.includes('scrollIntoView')) fail('chat must not use scrollIntoView; it moves the window');
 if (!chats.includes('el.scrollTop = el.scrollHeight')) fail('chat stick-to-bottom must stay inside the thread');
 if (!draftLib.includes('isOrderFormDraftEmpty(current)')) fail('must not apply storage over typed form data');

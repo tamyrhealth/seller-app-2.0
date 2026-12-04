@@ -115,6 +115,16 @@ if (interpretAuthSessionGuard({
   mode: 'claim',
   userId: uid,
   jwtSessionId: sidA,
+  storedSessionId: sidB,
+  liveSession: liveA,
+  storedLiveSession: { id: sidB, userId: uid, createdAt: '2026-11-15T00:00:00.000Z', notAfter: null },
+  nowMs: now,
+}) !== 'allowed') fail('future-dated stored session must not block a live login');
+
+if (interpretAuthSessionGuard({
+  mode: 'claim',
+  userId: uid,
+  jwtSessionId: sidA,
   storedSessionId: null,
   liveSession: { id: sidA, userId: 'other', createdAt: older, notAfter: null },
 }) !== 'denied') fail('cannot claim another user session');

@@ -6,6 +6,8 @@ Production: фундамент применён (postflight 23/23 PASS). Не з
 
 `pre_apply_inspect` и `post_apply_verify` — только SELECT/`pg_catalog`. Их можно выполнять на Production с правами чтения. Файл `run_seller_commission_foundation.sql` пишет данные — его запускать только после отдельного разрешения.
 
+Не применять без отдельного разрешения.
+
 ## SQL
 
 Файл: `supabase/run_seller_commission_foundation.sql` (тот же текст, что `supabase/migrations/20261109010000_seller_commission_foundation.sql`).

@@ -134,3 +134,52 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.admin_seller_accrual_retry_item(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_seller_accrual_retry_item(uuid) TO authenticated;
+
+DO $$
+DECLARE
+  v_sql text;
+  v_fn text;
+BEGIN
+  FOREACH v_fn IN ARRAY ARRAY[
+    'public.cancel_order(uuid)',
+    'public.admin_cancel_order(uuid, text)',
+    'public.cancel_order_report(uuid)',
+    'public.admin_cancel_order_report(uuid, text)',
+    'public.fulfill_preorder(uuid)',
+    'public.mark_debt_paid(uuid, text)',
+    'public.apply_inventory_restock(uuid, uuid, uuid, numeric)',
+    'public.apply_inventory_adjust(uuid, uuid, uuid, numeric)',
+    'public.create_stock_transfer(uuid, uuid, uuid, jsonb, text)',
+    'public.receive_stock_transfer(uuid, uuid, jsonb)',
+    'public.cancel_stock_transfer(uuid, uuid, text)',
+    'public.write_off_stock_transfer_shortage(uuid, uuid, jsonb, text)',
+    'public.admin_seller_goods_issue(uuid, uuid, uuid, jsonb, text, timestamp with time zone)',
+    'public.admin_seller_goods_advance(uuid, uuid, uuid, jsonb, text, timestamp with time zone)',
+    'public.admin_seller_goods_return(uuid, uuid, boolean, text)',
+    'public.admin_seller_cash_payout(uuid, uuid, numeric, text, timestamp with time zone)',
+    'public.admin_seller_cash_advance(uuid, uuid, numeric, text, timestamp with time zone)',
+    'public.admin_seller_tariff_plan_upsert(uuid, text, text, boolean)',
+    'public.admin_seller_tariff_rate_set(uuid, uuid, numeric, timestamp with time zone)',
+    'public.admin_seller_tariff_assign(uuid, uuid, timestamp with time zone)',
+    'public.admin_seller_rate_override_set(uuid, uuid, numeric, timestamp with time zone)',
+    'public.admin_finance_expense_create(uuid, date, text, numeric, uuid, text)',
+    'public.admin_finance_expense_update(uuid, date, text, numeric, uuid, text)',
+    'public.admin_finance_expense_delete(uuid)',
+    'public.begin_assistant_order_confirm(uuid)',
+    'public.cancel_assistant_order_draft(uuid)',
+    'public.begin_assistant_stock_transfer_confirm(uuid)',
+    'public.cancel_assistant_stock_transfer_draft(uuid)'
+  ]
+  LOOP
+    EXECUTE format(
+      'CREATE OR REPLACE FUNCTION %s RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $f$ BEGIN RETURN jsonb_build_object(''ok'', true); END; $f$;',
+      v_fn
+    );
+  END LOOP;
+  EXECUTE $f$
+    CREATE OR REPLACE FUNCTION public.open_empty_assistant_chat()
+    RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $b$
+    BEGIN RETURN gen_random_uuid(); END; $b$;
+  $f$;
+END;
+$$;

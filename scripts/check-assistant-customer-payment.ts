@@ -81,6 +81,10 @@ if (detectPayment('перевод товара на склад Астана').pa
   fail('warehouse transfer is not payment transfer');
 }
 
+const labeledNum = extractInvoiceCustomer('Zhanarys\nКлиент: Тест Клиент 2\nшай 1\nқарызға', 'Zhanarys');
+if (!/тест\s+клиент\s+2/i.test(labeledNum.name || '')) fail(`labeled name with number: ${labeledNum.name}`);
+if (detectPayment('шай 1\nқарызға').is_debt !== true) fail('қарызға is debt');
+
 const none = extractInvoiceCustomer('Zhanarys\nшай 1\nНаличка', 'Zhanarys');
 if (none.name || none.phone) fail('old invoice without buyer stays empty');
 if (detectPayment('Zhanarys\nшай 1\nНаличка').payment_type !== 'cash') fail('old invoice cash');

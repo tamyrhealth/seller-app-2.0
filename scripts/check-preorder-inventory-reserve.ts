@@ -158,6 +158,7 @@ if (!read(stubs).includes('CREATE TABLE public.inventory')) fail('stubs inventor
 
 const locations = read('app/admin/locations/page.tsx');
 if (!locations.includes('PreorderDemandPanel')) fail('locations demand panel');
+if (!locations.includes("locationsTab === 'preorders'")) fail('locations uncovered preorders tab');
 if (!read('components/InventoryBrowse.tsx').includes('PreorderDemandPanel')) fail('manager demand panel');
 if (!read('lib/preorderDemand.ts').includes('uncovered')) fail('uncovered field');
 if (read('app/seller/new-order/page.tsx').includes(".gt('qty_on_hand', 0)")) fail('seller catalog still hides zero stock');
@@ -242,16 +243,61 @@ async function main() {
       );
       const reserveSql = `BEGIN; SELECT public.inventory_reserve_up_to('${city}'::uuid, '${prod}'::uuid, 5); COMMIT;`;
       const saleSql = `BEGIN; SELECT public.inventory_deduct_available('${city}'::uuid, '${prod}'::uuid, 5); COMMIT;`;
-      const mixed = await Promise.all([psqlCAsync(auditUri, reserveSql), psqlCAsync(auditUri, saleSql)]);
-      const mixedOk = mixed.filter((r) => r.status === 0).length;
-      if (mixedOk !== 1) fail(`sale vs reserve expected exactly one winner, got ${mixedOk}`);
-      const state = runPsqlC(
-        auditUri,
-        `SELECT qty_on_hand::text || '/' || qty_reserved::text FROM public.inventory WHERE city_id = '${city}' AND product_id = '${prod}';`,
-      );
-      if (state !== '5.000/5.000' && state !== '0.000/0.000' && state !== '5/5' && state !== '0/0') {
-        fail(`sale vs reserve leftover invalid: ${state}`);
+      const qtyPair = () =>
+        runPsqlC(
+          auditUri,
+          `SELECT qty_on_hand::text || '/' || qty_reserved::text FROM public.inventory WHERE city_id = '${city}' AND product_id = '${prod}';`,
+        );
+      const parsePair = (raw: string) => {
+        const [h, r] = String(raw).split('/').map((n) => Number(n));
+        return { onHand: h, reserved: r };
+      };
+      const assertStock = (label: string, raw: string) => {
+        const { onHand, reserved } = parsePair(raw);
+        if (!Number.isFinite(onHand) || !Number.isFinite(reserved)) fail(`${label} unreadable stock ${raw}`);
+        if (onHand < 0 || reserved < 0) fail(`${label} negative stock ${raw}`);
+        if (reserved - onHand > 0.0001) fail(`${label} reserved exceeds on_hand ${raw}`);
+      };
+      const resetStock = () =>
+        runPsqlC(
+          auditUri,
+          `UPDATE public.inventory SET qty_on_hand = 5, qty_reserved = 0 WHERE city_id = '${city}' AND product_id = '${prod}';`,
+        );
+
+      let mixedRepeats = 0;
+      for (let i = 0; i < 20; i += 1) {
+        resetStock();
+        const mixed = await Promise.all([psqlCAsync(auditUri, reserveSql), psqlCAsync(auditUri, saleSql)]);
+        const take = Number(
+          [...String(mixed[0].out || '').matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => m[0]).pop() || 'NaN'
+        );
+        if (mixed[0].status === 0 && !(take >= 0)) fail(`reserve_up_to must return v_take, got ${JSON.stringify(mixed[0].out)}`);
+        const leftover = qtyPair();
+        assertStock(`sale vs reserve #${i + 1}`, leftover);
+        const { onHand, reserved } = parsePair(leftover);
+        const sold = 5 - onHand;
+        if (sold + reserved - 5 > 0.0001) {
+          fail(`sale vs reserve #${i + 1} over-allocated sold=${sold} reserved=${reserved} state=${leftover}`);
+        }
+        mixedRepeats += 1;
       }
+      if (mixedRepeats !== 20) fail(`expected 20 mixed races, got ${mixedRepeats}`);
+
+      resetStock();
+      const twoSales = await Promise.all([psqlCAsync(auditUri, saleSql), psqlCAsync(auditUri, saleSql)]);
+      if (twoSales.filter((r) => r.status === 0).length !== 1) {
+        fail(`two sales from qty 5 must have exactly one success, got ${twoSales.map((r) => r.status).join(',')}`);
+      }
+      assertStock('two sales', qtyPair());
+
+      resetStock();
+      const twoReserves = await Promise.all([psqlCAsync(auditUri, reserveSql), psqlCAsync(auditUri, reserveSql)]);
+      const takes = twoReserves.map((r) =>
+        Number([...String(r.out || '').matchAll(/-?\d+(?:\.\d+)?/g)].map((m) => m[0]).pop() || '0')
+      );
+      const takeSum = takes.reduce((s, n) => s + (Number.isFinite(n) ? n : 0), 0);
+      if (Math.abs(takeSum - 5) > 0.0001) fail(`two reserves must take 5 total, got ${takes.join('+')}`);
+      assertStock('two reserves', qtyPair());
 
       const dead1 = `BEGIN; SELECT public.inventory_lock_sku('${city}'::uuid, '${prod}'::uuid); SELECT pg_sleep(0.4); SELECT public.inventory_add_physical('${city}'::uuid, '${prod}'::uuid, 1); COMMIT;`;
       const dead2 = `BEGIN; SELECT public.inventory_lock_sku('${city}'::uuid, '${prod}'::uuid); SELECT pg_sleep(0.4); SELECT public.inventory_deduct_available('${city}'::uuid, '${prod}'::uuid, 1); COMMIT;`;

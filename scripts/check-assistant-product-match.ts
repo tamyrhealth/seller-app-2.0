@@ -51,6 +51,16 @@ one('тәтті шай', 'ТӘТТІ ШАЙ');
 one('татти чай', 'ТӘТТІ ШАЙ');
 one('сладкий чай', 'ТӘТТІ ШАЙ');
 one('пластырь', 'ПЛАСТЫРЬ 50шт');
+const plaster500 = resolveProductQuery('пластырь 500', [
+  ...catalog,
+  { id: 'p500', name: 'ПЛАСТЫРЬ 500шт', unit: 'pcs', price_retail: 900, is_active: true },
+]);
+if (plaster500.chosen?.name === 'ПЛАСТЫРЬ 50шт') fail('500 must not map to 50шт');
+if (plaster500.chosen?.name !== 'ПЛАСТЫРЬ 500шт') {
+  fail(`пластырь 500 expected 500шт, got ${plaster500.chosen?.name || plaster500.reason}`);
+}
+const plaster500Missing = resolveProductQuery('пластырь 500', catalog);
+if (plaster500Missing.chosen?.name === 'ПЛАСТЫРЬ 50шт') fail('unknown 500 pack must not become 50шт');
 one('моксопластырь', 'МОКСОПЛАСТЫРЬ');
 one('арқа пластырь', 'АРҚА ПЛАСТЫРЬ');
 one('аю пластырь', 'АЮ ПЛАСТЫРЬ');
@@ -106,6 +116,18 @@ if (!noCity.errors.some((e) => e.code === 'city_missing' || e.code === 'city_not
 
 const unknownCity = resolveSellerAndCity('Марат', 'Караганда', sellers, cities);
 if (!unknownCity.errors.some((e) => e.code === 'city_not_found')) fail('unknown city');
+
+const latinCity = resolveSellerAndCity('Olga', 'Almaty', [{ id: 's-olga', display_name: 'Olga', city_id: 'c2' }], cities);
+if (latinCity.seller_id !== 's-olga' || latinCity.city_id !== 'c2') fail('Almaty latin must bind Olga to Алматы');
+const sellerCityOnly = resolveSellerAndCity('Olga', '', [{ id: 's-olga', display_name: 'Olga', city_id: 'c2' }], cities);
+if (sellerCityOnly.city_id !== 'c2') fail('empty parsed city uses seller city');
+const didar = resolveSellerAndCity(
+  'Дидар',
+  '',
+  [{ id: 's-didar', display_name: 'Дидар', city_id: 'c-kar' }],
+  [...cities, { id: 'c-kar', name: 'Қарағанды' }]
+);
+if (didar.city_id !== 'c-kar') fail('kz-11 Didar city from catalog');
 
 if (matchCatalogProducts('сырой порошок', catalog)[0]?.name !== 'ШИКІ ПОРОШОК ОРГ 250г') {
   fail('generic powder alias must not override shiki');

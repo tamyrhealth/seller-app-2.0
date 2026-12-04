@@ -113,10 +113,24 @@ if (!chatsUi.includes("enterKeyHint={newlineOnEnter ? 'enter' : 'send'}")) {
 }
 if (!chatsUi.includes('if (newlineOnEnter) return')) fail('mobile Enter must not submit the composer');
 if (!chatsUi.includes('aria-label="Отправить"')) fail('send stays on the dedicated button');
+const draftCard = readFileSync(join(process.cwd(), 'components', 'AssistantOrderDraftCard.tsx'), 'utf8');
+if (!chatsUi.includes('scrollThreadToDraftEditor') || !draftCard.includes('data-draft-editor')) {
+  fail('desktop draft editor must remain in the thread');
+}
+if (!draftCard.includes('MobileFormSheet') || !draftCard.includes('mobileSheet')) {
+  fail('mobile draft edit must open a fullscreen sheet, not the inline chat form');
+}
+if (!chatsUi.includes('app-chat-toolbar') || !chatsUi.includes('app-chat-composer')) {
+  fail('chat header and composer must be marked so a form sheet can hide them');
+}
 if (!chatsUi.includes('el.scrollTop = el.scrollHeight') || !chatsUi.includes('stickToBottomRef')) {
   fail('auto-scroll');
 }
 if (!chatsUi.includes('justify-end')) fail('user messages on the right');
+if (chatsUi.includes('min-h-full flex-col justify-end')) {
+  fail('short threads must not be pinned to the bottom with column justify-end');
+}
+if (!chatsUi.includes('if (accepted)')) fail('composer must clear only after the UI accepted the send');
 if (chatsUi.includes('Текст сохранится в истории диалога')) fail('old placeholder must go');
 if (chatsUi.includes('ИИ пока не подключён')) fail('offline AI banner must be removed after 5.2.1');
 if (!chatsUi.includes('/api/assistant/chat')) fail('UI must call server assistant route');
@@ -136,7 +150,10 @@ if (chatsUi.includes('data-scroll-persist="assistant-thread"')) {
   fail('thread must not restore a mid-history window scroll snapshot');
 }
 if (!chatsUi.includes('К диалогам')) fail('mobile back to chat list');
-if (!chatsUi.includes('safe-area-inset-bottom')) fail('composer must clear the mobile keyboard/home indicator');
+const chatCss = readFileSync(join(process.cwd(), 'app', 'globals.css'), 'utf8');
+if (!chatsUi.includes('pb-safe-composer') || !chatCss.includes('env(safe-area-inset-bottom)')) {
+  fail('composer must clear the mobile keyboard/home indicator');
+}
 if (!chatsUi.includes('AssistantOrderDraftCard')) fail('order draft cards stay in the thread');
 if (!chatsUi.includes('AssistantTransferDraftCard')) fail('transfer draft cards stay in the thread');
 if (!chatsUi.includes('AssistantCancelCard')) fail('cancel cards stay in the thread');
@@ -160,6 +177,29 @@ if (!adminAssistant.includes('overflow-hidden') || !managerAssistant.includes('o
 }
 const css = readFileSync(join(process.cwd(), 'app', 'globals.css'), 'utf8');
 if (!css.includes('html:has(.app-shell-chat)')) fail('document must not scroll behind the chat shell');
+if (!css.includes('--app-vv-top')) fail('chat shell must follow visualViewport offset for the mobile keyboard');
+const stabilityUi = readFileSync(join(process.cwd(), 'components', 'ClientUiStability.tsx'), 'utf8');
+if (!stabilityUi.includes('--app-vv-top')) fail('visualViewport offset must update --app-vv-top');
+if (!stabilityUi.includes('data-keyboard-open')) fail('must mark keyboard-open for compact chrome');
+if (!stabilityUi.includes('isKeyboardOpen')) fail('keyboard detect must use visualViewport helper');
+if (!stabilityUi.includes("document.querySelector('.app-shell-chat')")) {
+  fail('chat pages must not restore window scroll and jump the document');
+}
+if (!css.includes("html[data-keyboard-open='1'] .app-kbd-optional")) {
+  fail('optional chrome must collapse while the keyboard is open');
+}
+if (!css.includes("html[data-keyboard-open='1'] .seller-nav-fab")) {
+  fail('seller FAB must not cover fields while the keyboard is open');
+}
+if (!css.includes("html[data-form-sheet='1']") || !css.includes('.mobile-form-sheet')) {
+  fail('form sheet must claim visualViewport and hide chat chrome');
+}
+if (!chatsUi.includes('fitComposer')) fail('composer must auto-grow with visualViewport cap');
+if (!css.includes('font-size: 16px')) fail('mobile inputs must stay at 16px to avoid Safari zoom');
+if (!css.includes('.app-chat-composer textarea')) fail('composer height must be capped in CSS');
+if (!adminAssistant.includes('app-kbd-optional') || !chatsUi.includes('app-kbd-optional')) {
+  fail('assistant chrome must opt into keyboard compact mode');
+}
 
 const mdUi = readFileSync(join(process.cwd(), 'components', 'AssistantMarkdown.tsx'), 'utf8');
 if (!mdUi.includes('react-markdown')) fail('AssistantMarkdown must use react-markdown');

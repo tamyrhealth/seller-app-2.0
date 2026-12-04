@@ -39,4 +39,12 @@ BEGIN
   IF v_bad > 0 THEN
     RAISE EXCEPTION 'internal/session_body EXECUTE leaked to API roles count=%', v_bad;
   END IF;
+
+  IF to_regprocedure('public.apply_order_cancel_report(uuid, text)') IS NOT NULL
+     AND (
+       has_function_privilege('authenticated', 'public.apply_order_cancel_report(uuid, text)', 'EXECUTE')
+       OR has_function_privilege('anon', 'public.apply_order_cancel_report(uuid, text)', 'EXECUTE')
+     ) THEN
+    RAISE EXCEPTION 'apply_order_cancel_report EXECUTE leaked to API roles';
+  END IF;
 END $$;

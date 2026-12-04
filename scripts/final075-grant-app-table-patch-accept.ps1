@@ -1,4 +1,4 @@
-﻿# Local parser/guard tests for grant-patch preflight. No hosted TEST or Production.
+# Local parser/guard tests for grant-patch preflight. No hosted TEST or Production.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
 . "$PSScriptRoot\final075-pg.ps1"
@@ -83,6 +83,22 @@ Expect-Throw 'format non-integer count BLOCKED' {
 Expect-Throw 'empty BLOCKED' {
   Assert-Final075GrantPatchPreflight -Raw '   '
 } 'preflight empty'
+
+Expect-Throw 'tariff upsert script refuses wrong Confirm' {
+  & (Join-Path $PSScriptRoot 'final075-grant-tariff-plan-upsert.ps1') -Confirm 'WRONG'
+} 'Refuse'
+
+Expect-Ok 'tariff upsert script pins TEST Confirm token and SQL files' {
+  $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'final075-grant-tariff-plan-upsert.ps1') -Raw
+  if ($src -notmatch 'GRANT-TARIFF-PLAN-UPSERT-VGFSBMMCSPHMUWEKLVBY') { throw 'missing Confirm token' }
+  if ($src -notmatch 'run_final075_grant_tariff_plan_upsert.sql') { throw 'missing apply sql' }
+  if ($src -notmatch 'run_final075_grant_close_sql_verify.sql') { throw 'missing close verify' }
+  if ($src -match '(?i)GRANT ALL ON') { throw 'script must not GRANT ALL' }
+  $sql = Get-Content -LiteralPath (Join-Path $Root 'supabase\test\run_final075_grant_tariff_plan_upsert.sql') -Raw
+  if ($sql -match '(?i)GRANT ALL ON') { throw 'SQL must not GRANT ALL' }
+  if ($sql -notmatch 'assert_active_auth_session') { throw 'SQL must require session wrap' }
+  if ($sql -notmatch 'seller_commission_require_active_admin') { throw 'SQL must require admin gate' }
+}
 
 Expect-Ok 'no substring LOCK match in apply script' {
   $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'final075-grant-app-table-patch.ps1') -Raw
