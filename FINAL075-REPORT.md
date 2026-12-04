@@ -1,6 +1,8 @@
 # FINAL-07.5 — hosted TEST acceptance
 
-Checkpoint 04.12.2026 (closeout). Git `preview/final-07.5`. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted closeout **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**. CLOSED PASS — только после commit/push, Vercel READY и Preview smoke в этом отчёте.
+Checkpoint 04.12.2026 (closeout). Git `preview/final-07.5` **`67eda0b`**. TEST `vgfsbmmcsphmuweklvby`. WAC **active**. Hosted **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Preview **READY** `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB` (target preview, alias `seller-app-2-0-git-preview-final-075-…`). Production / master / lock / Protection / домен **не трогались**. FINAL-07.6 **не начат**.
+
+**Вердикт:** FINAL-07.5 **CLOSEOUT PASS** (hosted WAC + Preview READY). Полный **CLOSED PASS не ставится**: seller 390 JWT остаток; hosted admin JWT snapshot 779.26 после runner fix не повторяли Phase ops; Preview env values в этом круге не декодировались заново (07.4.3 prior). Независимый аудит обязателен.
 
 ## Сводка
 
@@ -528,3 +530,20 @@ tsc `--noEmit` PASS. `next build` PASS. Static: admin-finance, grant-allowlist, 
 - Seller mobile 390 с JWT продавца.
 - Future lot migrations **не** на Production; apply только после независимого аудита и 07.6 process.
 - Независимый аудит обязателен. Merge/Promote/unlock **запрещены**.
+
+### Git / Preview (этот круг)
+
+| Поле | Факт |
+|---|---|
+| Commit | `67eda0bdf63720b868ab52ccab980c6ee9eb1098` |
+| Branch | `preview/final-07.5` (не master) |
+| Vercel id | `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB` |
+| URL | `https://seller-app-2-0-740ho7ek7-tamyrhealths-projects.vercel.app` |
+| Alias | `https://seller-app-2-0-git-preview-final-075-tamyrhealths-projects.vercel.app` |
+| target / status | preview / **READY** (~1m build) |
+| Smoke | `/` и `/auth/sign-in` → **302** `vercel.com/sso-api` (Standard Protection **сохранена**) |
+| Promote / Production deploy | нет |
+| tsc / next build | PASS локально |
+| Secret scan staged | только demo JWT `.sig` в refuse-тесте; `.env*` / tmp / dumps не в commit |
+
+Preview TEST binding: в 07.4.3 URL+anon JWT = `vgfsbmmcsphmuweklvby`. В этом круге `env pull` **не** делали (секреты). Service_role/OpenAI values по-прежнему не читать в чат.

@@ -1,6 +1,6 @@
 # PROJECT_HANDOVER — Seller App 2.0
 
-**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 hosted WAC closeout **`HOSTED_W5_COGS_CLOSEOUT_PASS`**. Git `preview/final-07.5`. TEST `vgfsbmmcsphmuweklvby`: WAC **active**. CLOSED PASS этапа — только после Preview READY/smoke в `FINAL075-REPORT.md`. Lock Production **включён**. Не 07.6.
+**Актуальность:** 2026-12-04. FINAL-07.4.3 **CLOSED PASS**. FINAL-07.5 **CLOSEOUT PASS** (не полный CLOSED PASS). Git `preview/final-07.5` **`67eda0b`**. Preview READY `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB`. TEST WAC **active**. Lock Production **включён**. Не 07.6. Не Promote.
 
 Документ для нового Cursor-агента **без** истории чата. Секреты не печатать. Порт **3080** и production DB не менять без команды.
 

@@ -1,6 +1,6 @@
 # FINAL-07.5 — Resume 04.12.2026 (hosted W5 closeout PASS)
 
-Hosted: `W5_COGS_VERIFY_PASS` + `LEDGER_PRIVS_INSPECT_OK` + `HOSTED_W5_COGS_CLOSEOUT_PASS`. WAC **active**. Cleanup / SETUP / opening / activation / Phase ops **не** повторять.
+Hosted: `W5_COGS_VERIFY_PASS` + `LEDGER_PRIVS_INSPECT_OK` + `HOSTED_W5_COGS_CLOSEOUT_PASS`. Git **`67eda0b`**. Preview READY `dpl_6UJ2bwBWEqMbuhF2yzF7CJRY66iB`. WAC **active**. Cleanup / SETUP / opening / activation / Phase ops **не** повторять. Полный CLOSED PASS не ставится (остатки в FINAL075-REPORT).
 
 ## FAIL → PASS (не стирать evidence)
 
